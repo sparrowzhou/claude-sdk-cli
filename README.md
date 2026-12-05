@@ -106,6 +106,7 @@ Create an API key in the Claude Console organization linked to your subscription
 | `~/.local/share/claude-sdk/engine/` | SDK state and native sessions |
 | `~/.local/share/claude-sdk/history` | UTF-8 input history |
 | `~/.local/share/claude-sdk/usage.jsonl` | Local token and cost records |
+| `~/.local/share/claude-sdk/approvals/` | Tool approvals given with `a`, per session |
 | `~/.local/state/claude-sdk/logs/` | Private diagnostics directory |
 
 Private directories use mode `700` and private files use `600`. The SDK receives the API key, the official Anthropic API endpoint, and its own `CLAUDE_CONFIG_DIR`. The client removes inherited OAuth tokens, provider credentials, proxies, and other conflicting variables. The SDK uses `setting_sources=[]` to isolate the standard Claude Code user settings. System-managed policies still apply. `--doctor` checks configuration locally. Use the Claude Console to check key validity, organization, and credit usage. [SDK Python reference](https://code.claude.com/docs/en/agent-sdk/python) · [Settings scopes](https://code.claude.com/docs/en/settings)
@@ -194,7 +195,12 @@ To undo a commit, use `/rollback HEAD` or supply its hash. The client shows the 
 ## Tool permissions
 
 - `read` allows Read, Glob, and Grep within the current project. PreToolUse checks enforce the path restrictions.
-- `ask` allows ordinary project reads. Edits, access outside the project, Bash, and MCP calls require approval. Enter `y` to allow once. When offered, `a` allows that action and canonical path for the rest of the session.
+- `ask` allows ordinary project reads. Edits, access outside the project, Bash, and MCP calls require approval. Enter `y` to allow once, or `a` to allow what the prompt names for the rest of the session:
+  - a project file edit covers edits to all ordinary project files;
+  - a Bash command covers later commands made only of the same programs, such as `pytest` or `git status` (subcommands count for tools like `git`, `npm` and `uv`). A command with substitutions, subshells, background jobs or wrappers like `bash -c` is approved as that exact text only;
+  - an MCP tool, project skill, or file or directory outside the project covers that tool, skill or path.
+
+  Session approvals survive `/permissions` changes, `/plan` and reconnects, carry over to `/branch`, and are restored by `/resume`; `/new` starts with none. The safety checks below still run first, so an approval never unlocks protected files, `.git`, high-risk commands or sandbox bypasses, and changes to `CLAUDE.md`, `.claude/` and `.mcp.json` ask every time.
 - `full` automatically approves ordinary project edits, sandboxed Bash commands passing the policy checks, enabled project skills, and calls to trusted MCP servers. Trusted servers may modify external data. Protected file rules and isolation requirements still apply. Select it for this run with `/permissions full`.
 - `edit` allows validated project edits. Changes to project tool settings, access outside the project, and Bash still require approval.
 

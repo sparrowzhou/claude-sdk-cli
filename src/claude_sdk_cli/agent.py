@@ -138,12 +138,12 @@ class Agent:
             resume=self.identifier if resume else None, session_id=None if resume else self.identifier,
         )
 
-    async def approve(self, name, fields, reason, scoped):
+    async def approve(self, name, fields, reason, scope_label):
         async with self.approval_lock:
             if self.interrupted:
                 return "n"
             try:
-                return await self.terminal.approve(name, fields, reason, scoped)
+                return await self.terminal.approve(name, fields, reason, scope_label)
             except KeyboardInterrupt:
                 self.request_interrupt()
                 return "n"
@@ -205,13 +205,13 @@ class Agent:
                   for command, settings in sections.items())
         return "Current configuration\n!\n" + "\n!\n".join(blocks) + "\n!\nend"
 
-    def claim(self, identifier, persisted):
+    def claim(self, identifier, persisted, inherited=()):
         guard = lock_session(self.paths.data, identifier)
         guard.__enter__()
         self.lock = guard
         self.identifier = identifier
         self.persisted = persisted
-        self.permission.approved.clear()
+        self.permission.load(self.paths.data, identifier, inherited)
         self.actual_model = None
 
     def capture_engine_error(self, line):
@@ -288,18 +288,19 @@ class Agent:
         self.identifier = None
         self.actual_model = None
         self.permission.approved.clear()
+        self.permission.store = None
         self.persisted = False
         self.pending_title = title
         self.usage.start(None, False)
 
-    async def resume(self, raw, *, connect_now=True):
+    async def resume(self, raw, *, connect_now=True, inherited=()):
         identifier = self.sessions.resolve(raw)
         info = local_session(self.root, identifier)
         if info is None:
             raise ValueError("Session not found in this project.")
         if identifier != self.identifier:
             await self.new()
-            self.claim(identifier, True)
+            self.claim(identifier, True, inherited)
         else:
             self.persisted = True
         if not connect_now:
@@ -322,7 +323,9 @@ class Agent:
         if not self.persisted or local_session(self.root, self.identifier) is None:
             raise ValueError("Start a conversation before branching.")
         branch = fork_session(self.identifier, title=title, directory=str(self.root))
-        return await self.resume(branch.session_id, connect_now=False)
+        # A branch continues this conversation, so it keeps the approvals given so far.
+        return await self.resume(branch.session_id, connect_now=False,
+                                 inherited=set(self.permission.approved))
 
     async def plan(self, task=None):
         await self.reconfigure("permissions", "read", planning=True)
@@ -377,7 +380,6 @@ class Agent:
         if field == "permissions":
             self.planning = planning
             self.permission.mode = value
-            self.permission.approved.clear()
         if self.identifier is not None:
             try:
                 await self.connect()

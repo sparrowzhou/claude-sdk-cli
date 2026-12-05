@@ -193,7 +193,7 @@ class Terminal:
             self.render.line("Edit canceled.")
             return None
 
-    async def approve(self, name, fields, reason, scoped):
+    async def approve(self, name, fields, reason, scope_label):
         self.render.stop_live()
         self.render.line(f"Approval required: {name}. {reason}", "yellow")
         detail = self.render.clean(self.render.tool_detail(name, fields))
@@ -201,7 +201,8 @@ class Terminal:
         if not self.approval_prompt:
             self.render.line("Tool denied because there is no interactive terminal.")
             return "n"
-        choices = "[y] Allow once  [a] Allow this action and path for this session  [N] Deny" if scoped else "[y] Allow once  [N] Deny"
+        choices = (f"[y] Allow once  [a] {self.render.clean(scope_label)}  [N] Deny" if scope_label
+                   else "[y] Allow once  [N] Deny")
         try:
             with patch_stdout(raw=True):
                 answer = await self.approval_prompt.prompt_async(f"{choices} ")
