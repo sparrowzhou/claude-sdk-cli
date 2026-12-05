@@ -13,7 +13,8 @@ from claude_agent_sdk import (
 
 from .auth import AuthError, engine_env
 from .integrations import (
-    configured_mcp, project_plugin, read_custom_prompt, save_custom_prompt, system_prompt,
+    PROMPT_FILES, configured_mcp, project_plugin, read_custom_prompt, save_custom_prompt,
+    system_prompt,
 )
 from .permissions import EDIT_TOOLS, READ_TOOLS, Permissions
 from .session import (
@@ -110,11 +111,13 @@ class Agent:
                 "network": {"allowedDomains": [], "allowAllUnixSockets": False},
                 "filesystem": {
                     "denyRead": [str(path) for path in self.permission.protected],
-                    "denyWrite": [str(path) for path in self.permission.protected],
+                    "denyWrite": [str(path) for path in self.permission.protected]
+                                 + [str(self.root / name) for name in PROMPT_FILES],
                 },
             }
         return ClaudeAgentOptions(
-            system_prompt=system_prompt(self.root, read_custom_prompt(self.paths.system_prompt)),
+            system_prompt=system_prompt(self.root, read_custom_prompt(self.paths.system_prompt),
+                                        self.config.load_project_settings),
             cwd=self.root, cli_path=self.engine, model=self.config.model,
             effort=None if self.config.effort == "default" else self.config.effort,
             env=engine_env(self.paths, self.key, scrub_subprocess_env=self.subprocess_isolated),
@@ -356,7 +359,7 @@ class Agent:
         if edited == original:
             self.render.line("System prompt unchanged.")
             return
-        system_prompt(self.root, edited)
+        system_prompt(self.root, edited, self.config.load_project_settings)
         save_custom_prompt(path, original, edited)
         if self.client is not None and (original or "").strip() != edited.strip():
             await self.detach()
