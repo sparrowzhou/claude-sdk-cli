@@ -170,8 +170,11 @@ def test_branch_copies_transcript_locally_and_switches_sessions(paths, tmp_path,
         with pytest.raises(ValueError, match="before branching"):
             await dispatch("/branch", agent, None)
         await agent.resume(identifier)
+        pytest_scope = agent.permission.decide("Write", {"file_path": "notes.md"}).scope
+        agent.permission.grant(pytest_scope)
         await dispatch("/branch Alternative design", agent, None)
         branch_id = agent.identifier
+        assert agent.permission.granted(pytest_scope)
         assert branch_id != identifier
         assert len(clients) == 1 and clients[0].closed
         assert agent.client is None
@@ -184,6 +187,9 @@ def test_branch_copies_transcript_locally_and_switches_sessions(paths, tmp_path,
         assert clients[1].options.resume == branch_id
         await agent.resume(identifier)
         assert clients[2].options.resume == identifier
+        assert agent.permission.granted(pytest_scope)
+        await dispatch("/new", agent, None)
+        assert not agent.permission.granted(pytest_scope)
         await agent.close()
 
     with isolated_process(paths.engine):
