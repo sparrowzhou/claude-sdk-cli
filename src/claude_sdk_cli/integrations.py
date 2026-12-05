@@ -11,6 +11,7 @@ from .config import private_open, validate_skill_names, write_private_text
 
 
 LINUX_ARGUMENT_LIMIT = 128 * 1024
+PROMPT_FILES = ("CLAUDE.md", ".claude/CLAUDE.md")
 
 
 def configured_mcp(config):
@@ -47,7 +48,7 @@ def configured_mcp(config):
 
 
 def project_prompt(root):
-    for path in (root / "CLAUDE.md", root / ".claude/CLAUDE.md"):
+    for path in (root / name for name in PROMPT_FILES):
         if (path.is_file() and path.resolve() == path
                 and path.stat().st_size <= 128 * 1024):
             return "\n\nProject instructions from CLAUDE.md:\n" + path.read_text(encoding="utf-8")
@@ -74,8 +75,9 @@ def save_custom_prompt(path, original, content):
         write_private_text(path, content)
 
 
-def system_prompt(root, custom):
-    append = project_prompt(root)
+def system_prompt(root, custom, load_project=False):
+    # CLAUDE.md is project content, so it is trusted only with load_project_settings.
+    append = project_prompt(root) if load_project else ""
     if custom and custom.strip():
         append = f"Custom instructions:\n{custom.strip()}\n{append}"
     if "\x00" in append:

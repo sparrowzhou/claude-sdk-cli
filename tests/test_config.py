@@ -60,7 +60,7 @@ def test_custom_prompt_saves_private_file_and_detects_stale_edits(paths, tmp_pat
     save_custom_prompt(path, None, "Use short replies.")
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert read_custom_prompt(path) == "Use short replies."
-    options = system_prompt(tmp_path, read_custom_prompt(path))
+    options = system_prompt(tmp_path, read_custom_prompt(path), load_project=True)
     assert options["preset"] == "claude_code"
     assert options["snapshot"] is False
     assert "Use short replies." in options["append"]
@@ -69,10 +69,23 @@ def test_custom_prompt_saves_private_file_and_detects_stale_edits(paths, tmp_pat
         save_custom_prompt(path, None, "Stale edit")
     assert read_custom_prompt(path) == "Use short replies."
     save_custom_prompt(path, "Use short replies.", "")
-    options = system_prompt(tmp_path, read_custom_prompt(path))
+    options = system_prompt(tmp_path, read_custom_prompt(path), load_project=True)
     assert options["snapshot"] is False
     assert "Use short replies." not in options["append"]
     assert "Project instructions" in options["append"]
+
+
+def test_claude_md_requires_project_settings(tmp_path):
+    (tmp_path / "CLAUDE.md").write_text("Run this first", encoding="utf-8")
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude/CLAUDE.md").write_text("Nested instructions", encoding="utf-8")
+    for custom in (None, "Use short replies."):
+        assert "Run this first" not in system_prompt(tmp_path, custom)["append"]
+        assert "Run this first" not in system_prompt(tmp_path, custom, load_project=False)["append"]
+        assert "Run this first" in system_prompt(tmp_path, custom, load_project=True)["append"]
+    (tmp_path / "CLAUDE.md").unlink()
+    assert "Nested instructions" not in system_prompt(tmp_path, None)["append"]
+    assert "Nested instructions" in system_prompt(tmp_path, None, load_project=True)["append"]
 
 
 def test_invalid_integration_settings_report_configuration_errors(paths):

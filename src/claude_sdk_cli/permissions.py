@@ -1,6 +1,8 @@
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import re
+import shlex
 
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
@@ -14,6 +16,12 @@ SECRET_NAMES = (
     ".claude.json", ".netrc", ".npmrc", ".git-credentials", ".pypirc", "id_rsa*", "id_ed25519*",
 )
 SECRET_DIRS = (".ssh", ".aws", ".gnupg", ".kube")
+# Home credential stores. The Bash sandbox can read the whole machine unless they are denied.
+HOME_CREDENTIALS = (
+    ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gh",
+    ".netrc", ".git-credentials", ".npmrc", ".pypirc",
+)
+SAFE_DEVICES = tuple(Path(path) for path in ("/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"))
 PRIVILEGED = re.compile(
     r"(?:^|[\s;/|&(`])(?:sudo|doas|su|pkexec|mount|umount|mkfs[\w.]*|"
     r"fdisk|shutdown|reboot|chown|chmod)(?=$|[\s;|&)`])"
@@ -44,6 +52,7 @@ class Permissions:
             paths.config, paths.data, paths.state, Path.home() / ".claude",
             Path.home() / ".config/gcloud", Path.home() / ".local/share/keyrings",
             Path("/proc"), Path("/sys"), Path("/dev"),
+            *(Path.home() / name for name in HOME_CREDENTIALS),
         ))
 
     def sensitive(self, path):
@@ -53,6 +62,41 @@ class Permissions:
             or any(path.match(pattern) for pattern in SECRET_NAMES)
             or path in (Path("/etc/shadow"), Path("/etc/gshadow"))
         )
+
+    def bash_paths(self, command):
+        """Yield (normalized, resolved) paths for each shell word, or None if one cannot be resolved."""
+        try:
+            lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&`")
+            lexer.whitespace_split = True
+            words = list(lexer)
+        except ValueError:
+            words = re.split(r"[\s;()<>|&`'\"]+", command)
+        home = str(Path.home())
+        for word in words:
+            for part in word.split("="):
+                if not part:
+                    continue
+                part = re.sub(r"^\$(?:\{HOME\}|HOME(?!\w))", lambda _: home, part)
+                try:
+                    path = Path(part)
+                    try:
+                        path = path.expanduser()
+                    except RuntimeError:
+                        pass
+                    path = path if path.is_absolute() else self.root / path
+                    yield Path(os.path.normpath(path)), path.resolve()
+                except (OSError, RuntimeError, ValueError):
+                    yield None
+
+    def bash_protected(self, command):
+        for paths in self.bash_paths(command):
+            if paths is None:
+                return True
+            if paths[0] in SAFE_DEVICES:
+                continue
+            if any(path.is_relative_to(p) for path in paths for p in self.protected):
+                return True
+        return False
 
     def rules(self):
         patterns = [f"**/{p}" for p in SECRET_NAMES]
@@ -75,10 +119,11 @@ class Permissions:
                     or PRIVILEGED.search(command)
                     or fields.get("dangerouslyDisableSandbox")
                     or fields.get("run_in_background")
-                    or any(str(p) in command for p in self.protected)
+                    or self.bash_protected(command)
                     or re.search(r"\b(?:ANTHROPIC_API_KEY|CLAUDE_SDK_API_KEY)\b", command)):
                 return Decision("deny", "Blocked: high-risk command, background execution, sensitive path, or sandbox bypass.")
-            if self.mode == "full" and self.sandboxed_bash:
+            if self.mode == "full" and self.sandboxed_bash and not any(
+                    paths[0].name == "CLAUDE.md" for paths in self.bash_paths(command)):
                 return Decision("allow", "Sandboxed Bash in full mode.")
             return Decision("ask", "Each Bash command requires approval.")
         if name == "Skill":
@@ -130,7 +175,7 @@ class Permissions:
             return Decision("allow", "Read within the project.")
         if path.is_relative_to(self.root / ".git"):
             return Decision("deny", "Changes to Git internal files are blocked.")
-        if ".claude" in path.relative_to(self.root).parts or path.name == ".mcp.json":
+        if ".claude" in path.relative_to(self.root).parts or path.name in (".mcp.json", "CLAUDE.md"):
             return Decision("ask", "Changing project tool or agent configuration requires approval.")
         scope = (name, path)
         if self.mode in ("edit", "full") or scope in self.approved:

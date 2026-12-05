@@ -2,6 +2,7 @@ import asyncio
 from io import StringIO
 import json
 import os
+from pathlib import Path
 import re
 from time import time
 from types import SimpleNamespace
@@ -376,6 +377,12 @@ def test_subprocess_tools_require_isolation(paths, tmp_path, monkeypatch, isolat
     assert {"Read", "Write", "Edit", "Glob", "Grep"} <= set(options.tools)
     assert ("Bash" in options.tools) == isolation_available
     assert bool(options.sandbox) == isolation_available
+    if isolation_available:
+        filesystem = options.sandbox["filesystem"]
+        for name in (".ssh", ".aws", ".config/gh", ".docker", ".netrc", ".git-credentials"):
+            assert str((Path.home() / name).resolve()) in filesystem["denyRead"]
+        assert str(tmp_path / "CLAUDE.md") in filesystem["denyWrite"]
+        assert str(tmp_path / ".claude/CLAUDE.md") in filesystem["denyWrite"]
     assert bool(options.mcp_servers) == isolation_available
     assert bool(options.plugins) == isolation_available
     assert bool(options.skills) == isolation_available
