@@ -44,13 +44,26 @@ Run Claude from a regular Linux terminal, SSH session, or tmux pane. The client 
 
 ### Installation
 
-From this repository's **Code** menu, clone it or download and extract the ZIP. Open the resulting project directory and run:
+Run this as your regular user. No clone or manual build is needed:
 
 ```sh
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.sh | sh
 ```
 
-The installer installs missing Linux prerequisites through the system package manager using sudo, then installs uv, Python 3.12 if needed, and the client for the current user. You can rerun it from a newer checkout to upgrade. Use `--skip-system` if an administrator already provides the OS packages. The installer prints the executable's full path when needed and leaves shell startup files alone.
+The installer installs missing Linux prerequisites through the system package manager using sudo, downloads the source from GitHub, then installs uv, Python 3.12 if needed, and the client for the current user. Run the same command again to upgrade. The installer prints the executable's full path when needed and leaves shell startup files alone.
+
+Pass options after `sh -s --`:
+
+```sh
+# Install a specific branch, tag, or commit instead of main
+curl -fsSL https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.sh | sh -s -- --ref <branch|tag|commit>
+# Skip OS packages when an administrator already provides them
+curl -fsSL https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.sh | sh -s -- --skip-system
+```
+
+`CLAUDE_SDK_CLI_REF=<ref>` works the same as `--ref`. To read the script before running it, download it with `curl -fsSLO https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.sh`, then run `sh install.sh`.
+
+You can also install from a clone or an extracted ZIP of this repository. Running `./install.sh` there installs that local copy instead of downloading one; add `--ref` to download a different version.
 
 ### Compatibility
 
@@ -62,7 +75,7 @@ The installer installs missing Linux prerequisites through the system package ma
 | openSUSE | zypper |
 | Void Linux (glibc edition) | xbps |
 
-The bundled SDK requires x86-64 or ARM64 with glibc. Alpine and other musl-based systems need a glibc-based environment. Package availability depends on enabled repositories, especially on older enterprise distributions. The installer needs access to package repositories and PyPI. Use `claude-sdk-cli --doctor` to check whether the kernel allows the namespaces needed for Bash, Skills, and MCP. On Ubuntu, systems that restrict unprivileged user namespaces may require a dedicated AppArmor profile for bubblewrap. [Anthropic sandbox setup](https://code.claude.com/docs/en/sandboxing#add-an-apparmor-profile-for-bubblewrap)
+The bundled SDK requires x86-64 or ARM64 with glibc. Alpine and other musl-based systems need a glibc-based environment. Package availability depends on enabled repositories, especially on older enterprise distributions. The installer needs access to package repositories, GitHub, and PyPI. Use `claude-sdk-cli --doctor` to check whether the kernel allows the namespaces needed for Bash, Skills, and MCP. On Ubuntu, systems that restrict unprivileged user namespaces may require a dedicated AppArmor profile for bubblewrap. [Anthropic sandbox setup](https://code.claude.com/docs/en/sandboxing#add-an-apparmor-profile-for-bubblewrap)
 
 ### First session
 
