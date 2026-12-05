@@ -1,2 +1,310 @@
+<div align="center">
+
 # claude-sdk-cli
-A lightweight Linux CLI for the Claude Agent SDK with streaming chat, named sessions, tool approvals, and local usage tracking.
+
+<p>A lightweight Linux CLI for the Claude Agent SDK with streaming chat, named sessions, tool approvals, and local usage tracking.</p>
+
+<img src="https://img.shields.io/badge/TOML-9C4121.svg?style=default&logo=TOML&logoColor=white" alt="TOML">
+<img src="https://img.shields.io/badge/Rich-FAE742.svg?style=default&logo=Rich&logoColor=black" alt="Rich">
+<img src="https://img.shields.io/badge/GNU%20Bash-4EAA25.svg?style=default&logo=GNU-Bash&logoColor=white" alt="GNU%20Bash">
+<img src="https://img.shields.io/badge/Python-3776AB.svg?style=default&logo=Python&logoColor=white" alt="Python">
+<img src="https://img.shields.io/badge/uv-DE5FE9.svg?style=default&logo=uv&logoColor=white" alt="uv">
+
+</div>
+
+## Table of Contents
+
+- [Overview](#overview)
+- [Features](#features)
+- [Getting Started](#getting-started)
+  - [Installation](#installation)
+  - [Linux compatibility](#compatibility)
+  - [First session](#first-session)
+  - [API key](#api-key)
+- [Command reference](#keyboard-and-command-reference)
+- [Skills and MCP](#project-instructions-skills-and-mcp)
+- [Usage dashboard](#usage-dashboard)
+- [Claude API credits](#costs-and-credits)
+- [Troubleshooting](#troubleshoot-and-uninstall)
+- [Project Structure](#project-structure)
+- [Development](#development)
+
+## Overview
+
+Run Claude from a regular Linux terminal, SSH session, or tmux pane. The client uses an Anthropic API key and the official Agent SDK. Eligible monthly Claude API credits can cover these requests once linked to the Claude Console organization that issued the key. [Claude Platform credit policy](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)
+
+## Features
+
+- Streaming Markdown, UTF-8 input, and inline command completion.
+- Named sessions, branching, context inspection and compaction, and configurable tool approvals.
+- Local cost estimates, per-session token counts, and a 12-month activity chart.
+- Project Skills, trusted MCP servers, custom prompts, and confirmed Git commit and revert commands.
+
+## Getting Started
+
+### Installation
+
+From this repository's **Code** menu, clone it or download and extract the ZIP. Open the resulting project directory and run:
+
+```sh
+./install.sh
+```
+
+The installer installs missing Linux prerequisites through the system package manager using sudo, then installs uv, Python 3.12 if needed, and the client for the current user. You can rerun it from a newer checkout to upgrade. Use `--skip-system` if an administrator already provides the OS packages. The installer prints the executable's full path when needed and leaves shell startup files alone.
+
+### Compatibility
+
+| Linux family | Package manager |
+|---|---|
+| Debian, Ubuntu, and derivatives | apt |
+| Fedora, RHEL, Rocky Linux, AlmaLinux, CentOS Stream | dnf or yum |
+| Arch and Manjaro | pacman |
+| openSUSE | zypper |
+| Void Linux (glibc edition) | xbps |
+
+The bundled SDK requires x86-64 or ARM64 with glibc. Alpine and other musl-based systems need a glibc-based environment. Package availability depends on enabled repositories, especially on older enterprise distributions. The installer needs access to package repositories and PyPI. Use `claude-sdk-cli --doctor` to check whether the kernel allows the namespaces needed for Bash, Skills, and MCP. On Ubuntu, systems that restrict unprivileged user namespaces may require a dedicated AppArmor profile for bubblewrap. [Anthropic sandbox setup](https://code.claude.com/docs/en/sandboxing#add-an-apparmor-profile-for-bubblewrap)
+
+### First session
+
+On a server where the client is already installed, start it from the project you want Claude to work on.
+
+```bash
+cd ~/projects/my-project
+claude-sdk-cli
+```
+
+On the first launch, paste your Anthropic API key at the visible key prompt. Enter `y` to save it for future runs. Setup and local commands such as `/help` and `/status` work offline. Sending a message starts a model request.
+
+```text
+/new Release review
+/permissions read
+Summarize the changes in this project.
+/sessions
+/exit
+```
+
+Next time, launch from the same directory and enter `/resume Release review`. Use `?` on an empty prompt to discover commands, or type `/permissions ` and press Tab to list modes with descriptions.
+
+### Startup options
+
+```sh
+claude-sdk-cli --version
+claude-sdk-cli --model sonnet
+claude-sdk-cli --model opus --effort max
+claude-sdk-cli --cwd ~/projects/my-project --no-color
+```
+
+### API key
+
+Create an API key in the Claude Console organization linked to your subscription credits. The client checks `CLAUDE_SDK_API_KEY` first, then its saved key file. If neither is configured, it prompts for the key and asks whether to save it. The key is visible while you type it. Paste the key itself at the prompt, without shell syntax or quotes. Noninteractive startup requires a configured key.
+
+| Default XDG path | Purpose |
+|---|---|
+| `~/.config/claude-sdk/config.toml` | Settings |
+| `~/.config/claude-sdk/api_key` | Saved API key |
+| `~/.config/claude-sdk/system_prompt.md` | Custom instructions for the client |
+| `~/.local/share/claude-sdk/engine/` | SDK state and native sessions |
+| `~/.local/share/claude-sdk/history` | UTF-8 input history |
+| `~/.local/share/claude-sdk/usage.jsonl` | Local token and cost records |
+| `~/.local/state/claude-sdk/logs/` | Private diagnostics directory |
+
+Private directories use mode `700` and private files use `600`. The SDK receives the API key, the official Anthropic API endpoint, and its own `CLAUDE_CONFIG_DIR`. The client removes inherited OAuth tokens, provider credentials, proxies, and other conflicting variables. The SDK uses `setting_sources=[]` to isolate the standard Claude Code user settings. System-managed policies still apply. `--doctor` checks configuration locally. Use the Claude Console to check key validity, organization, and credit usage. [SDK Python reference](https://code.claude.com/docs/en/agent-sdk/python) · [Settings scopes](https://code.claude.com/docs/en/settings)
+
+## Configuration
+
+The client creates `config.toml` on first use. Edit the file to change startup defaults. Startup flags apply to one launch. The interactive `/model`, `/effort`, `/permissions` and `/budget` commands apply to the running client. The prompt editor saves your custom instructions, the Skills editor saves project files, and the MCP editor saves server definitions. Those edits persist across launches.
+
+```toml
+[model]
+name = "opus"
+effort = "high"
+
+[agent]
+permission_policy = "ask"
+max_budget_usd = 5.0
+streaming = true
+load_project_settings = false
+sandbox = "auto"
+
+[ui]
+color = true
+markdown = true
+show_tool_calls = true
+show_usage = true
+
+[history]
+enabled = true
+persist_usage = true
+```
+
+## Keyboard and command reference
+
+Enter submits a prompt. Alt+Enter or Ctrl+J adds a line. Use the arrow keys to edit text or browse history. Tab fills in a unique match and prints the completed command with its description. When several candidates match, Tab prints one per line with a description and returns you to the same input. Press `?` on an empty line to list all commands, or after a slash command or prefix for contextual help. The full-width question mark works too. The question-mark shortcut leaves the input intact. Ctrl+C clears input or interrupts a running turn. At an empty prompt, Ctrl+C or Ctrl+D exits.
+
+The terminal supports Unicode input and multiline paste. Rich renders streaming Markdown and keeps completed output in the normal terminal scrollback. Set `NO_COLOR` or pass `--no-color` to disable color. Piped input is processed line by line and tools that require interactive approval are denied.
+
+| Command | Action |
+|---|---|
+| `/help` | Show commands and keyboard shortcuts |
+| `/model [opus, sonnet, haiku, or full ID]` | Show the configured model or change it silently |
+| `/effort [default, low, medium, high, xhigh, or max]` | Show or change reasoning effort |
+| `/skills [list]`, `/skills edit\|enable\|disable\|remove NAME` | Manage project skills |
+| `/mcp [list]`, `/mcp edit\|enable\|disable\|remove NAME` | Manage private MCP server settings |
+| `/prompt [show or edit]` | View, create, or edit the custom system prompt |
+| `/plan [TASK]` | Enter read-only planning mode and optionally start planning a task |
+| `/new [TITLE]` | Start a session with an optional title |
+| `/branch [TITLE]` | Copy the current conversation into a new session |
+| `/sessions` | List numbered sessions for this project |
+| `/resume [NUMBER, TITLE, or UUID]` | List sessions or resume the selected session |
+| `/status` | Show the running configuration, grouped by command |
+| `/usage` | Show the 12-month activity calendar, lifetime and per-session tokens, and costs |
+| `/budget [USD]` | Show or change the connection budget |
+| `/permissions [read, ask, edit, or full]` | Show or change the tool approval policy |
+| `/context` | Show context usage through the SDK, which may send token-counting requests |
+| `/compact [FOCUS]` | Summarize prior messages in the current session through the SDK |
+| `/commit MESSAGE` | Preview staged Git changes and confirm a local commit |
+| `/rollback REVISION` | Preview a commit and confirm a local Git revert |
+| `/clear` | Clear the screen |
+| `/exit` | Exit the client |
+
+### Sessions and model settings
+
+Model changes use the SDK's `set_model()` and retain context. Changes to effort, permissions, or budget reconnect using the same session UUID. Each session has an exclusive client lock. If a turn fails midstream, review its state before retrying. The service determines which models and effort levels are available.
+
+Use `/new Database migration` to name a new session. The title is saved with the SDK transcript when the first exchange is recorded. Run `/resume` to list titles, last activity, and UUIDs, with the most recent session first. Use `/resume 1` to open the first item in that list, or use its title or UUID. If titles repeat, use the number or UUID. Running `/resume` without arguments or `/sessions` refreshes the numbering.
+
+`/plan Review the migration path` starts a read-only planning turn. Use `/permissions ask` or `/permissions edit` when you are ready to make changes. `/compact Keep decisions and test results` condenses a conversation with enough history and can incur an API charge. `/branch Alternative design` creates and switches to a named copy of the conversation locally. Both sessions share the same project files, and the original remains available under `/resume`.
+
+### Shortcuts and filtered output
+
+Use unique prefixes for commands and fixed arguments. For example, `/sta` runs `/status` and `/mo son` selects Sonnet. If a prefix is ambiguous, the CLI lists the matches. The `<cr>` row in contextual help describes what Enter will do at the current input.
+
+`/status` shows the active configuration in command sections separated by `!`. Filter local listings with `| include REGEX` or `| exclude REGEX`. For example, `/status | include ^model$|name` shows the model section heading and its name, and `/sessions | include Release` preserves the original session numbers. The expressions are case-sensitive. Filters work on `/status`, `/sessions`, `/resume` without a selector, `/help`, `/usage`, and the read-only forms of `/model`, `/effort`, `/permissions`, and `/budget`.
+
+### Custom system prompt
+
+`/prompt` and `/prompt show` display your custom instructions. `/prompt edit` opens an inline editor that starts with the saved text. Enter adds a line, Ctrl+S saves, and Ctrl+C cancels. Save an empty prompt to clear the custom instructions. The SDK appends the saved text to the official Claude Code preset alongside project instructions. The next turn reconnects to the same session if the instructions changed. Reconnecting starts a new connection budget, and rebuilding the system prompt can invalidate its previous cache. [SDK prompt customization](https://code.claude.com/docs/en/agent-sdk/modifying-system-prompts)
+
+## Local Git commands
+
+Stage the intended files with `git add`. In a writable permission mode, enter `/commit Fix startup diagnostics` to see the staged diff. Enter `y` to create the local commit. The client checks the index and HEAD again after confirmation.
+
+To undo a commit, use `/rollback HEAD` or supply its hash. The client shows the selected commit and asks before running `git revert`. This creates a new commit and preserves history. Rollback requires a clean index and clean tracked files. For a conflict, use `git revert --continue` after resolving the files or `git revert --abort` to cancel. For merge commits use native Git to choose the mainline parent. Both local commands require interactive confirmation even in `full` mode.
+
+## Tool permissions
+
+- `read` allows Read, Glob, and Grep within the current project. PreToolUse checks enforce the path restrictions.
+- `ask` allows ordinary project reads. Edits, access outside the project, Bash, and MCP calls require approval. Enter `y` to allow once. When offered, `a` allows that action and canonical path for the rest of the session.
+- `full` automatically approves ordinary project edits, sandboxed Bash commands passing the policy checks, enabled project skills, and calls to trusted MCP servers. Trusted servers may modify external data. Protected file rules and isolation requirements still apply. Select it for this run with `/permissions full`.
+- `edit` allows validated project edits. Changes to project tool settings, access outside the project, and Bash still require approval.
+
+PreToolUse checks apply even when the SDK would automatically approve an operation. The checks restrict sensitive paths, symlink writes, high-risk commands, background commands, and sandbox bypasses. Same-user programs can still have access to private data. When subprocess isolation is available, the SDK scrubs credentials from Bash, hooks, and stdio MCP subprocesses. The Linux Bash sandbox also limits network and filesystem access. Set `sandbox = "required"` to require the sandbox at startup. With `auto`, the client keeps chat and file tools available when isolation is unavailable and disables Bash, skills, and MCP. On Ubuntu, enabling isolation may require an administrator to install `bubblewrap` and `socat` and configure a dedicated AppArmor profile for `/usr/bin/bwrap`. [Ubuntu sandbox setup](https://code.claude.com/docs/en/sandboxing#add-an-apparmor-profile-for-bubblewrap) · [SDK permissions](https://code.claude.com/docs/en/agent-sdk/permissions)
+
+## Project instructions, skills, and MCP
+
+### Project Skills
+
+Use `/skills edit review` to create or edit `.claude/skills/review/SKILL.md` in the current project. Ctrl+S saves and Ctrl+C cancels. Run `/skills enable review` to activate it or `/skills disable review` to keep the file for later. Use `/skills remove review` to delete its `SKILL.md` and clear the project selection after confirmation. Other files in the skill directory are kept. Skill selections are saved in the private client configuration.
+
+The client includes the project-root `CLAUDE.md` or `.claude/CLAUDE.md` in the Claude Code system prompt. To enable a project skill, set `load_project_settings = true` in your existing `[agent]` table and list the approved skill names for the project. The client stages the selected Markdown through an SDK plugin. Project settings, hooks, shell interpolation, plugin code, and project MCP settings are excluded.
+
+```toml
+[project_skills]
+"/home/me/demo" = ["review"]
+```
+
+### MCP servers
+
+Use `/mcp edit docs` to edit the server definition in TOML. Ctrl+S saves and Ctrl+C cancels. Run `/mcp enable docs` when you trust the server, or set `trusted = true` in its definition. Use `/mcp disable docs` to keep the entry for later, or `/mcp remove docs` to delete it. The commands work offline. Changes apply to the next SDK connection.
+
+You can also add servers directly to the client's private configuration. A local stdio server requires an absolute command path. HTTP and SSE servers require HTTPS. An approved server can start or exchange initialization data when the SDK connects. Tool calls require approval in ask and edit modes.
+
+```toml
+[mcp.local_example]
+trusted = true
+type = "stdio"
+command = "/home/me/bin/my-mcp-server"
+args = []
+
+[mcp.remote_example]
+trusted = true
+type = "http"
+url = "https://example.com/mcp"
+```
+
+## Usage dashboard
+
+Run `/usage` to open the local usage report across projects. The overview covers the current UTC month and the previous eleven. Each column is a week, with Monday through Sunday down the left and month names across the top. A square represents one UTC day. Active days are shaded relative to the busiest complete day in the displayed period. Empty days are muted, and future dates are blank. Monochrome terminals use different glyphs. Narrow terminals split the calendar into bands. Totals for months with records appear below the calendar.
+
+**Lifetime tokens** includes all recorded input, output, cache-read and cache-write tokens, including records older than the calendar. The sessions section lists the title, full UUID and recorded token total for each conversation. A session with a ledger entry but no remaining transcript is listed by UUID. A transcript with no ledger entries is marked `not recorded`. Missing counters appear as `unknown` or as a known subtotal plus `unknown`. Resuming or branching a conversation does not add the earlier turns again.
+
+The report shows the latest recorded turn for the selected session. At startup it reads the most recent turn from local history. Session and turn estimates refer to that same record. Run cost starts at zero on each launch. A missing SDK counter is labeled `not reported`; a missing cost estimate or comparison baseline is explained below the totals. The short summary still prints after each turn when `show_usage` is enabled. For a quick lookup, use `/usage | include Lifetime` or filter by a session UUID. Usage comes from this client's ledger. In streaming sessions the SDK reports token counts for the main agent loop. Subagent tokens can be excluded even when their spend is included in the cost estimate. With `persist_usage = false`, the dashboard covers the current run only.
+
+## Costs and credits
+
+Eligible Claude Max, Ultra, and Team plans include monthly API credits. Anthropic currently lists **$100 per month for Max** and **$200 per month for Ultra**. The credits cover Agent SDK requests. Link an eligible subscription to a Claude Console organization, claim the credits, and create an API key in that organization. Enter that key when this client starts. Usage and credit balances are determined by the linked organization. [Claude Platform credit policy](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)
+
+1. Open Billing in the linked organization and check the amount and expiration under **Promotional credits**. Turn off **Auto-reload** if you want to avoid automatic purchases. [Claude Console Billing](https://platform.claude.com/settings/billing)
+2. Open Spend limits, select your workspace under **Workspace limits**, and set a **Monthly spend limit**. Create your API key in that workspace. [Workspace spend limits](https://platform.claude.com/docs/en/manage-claude/workspaces)
+
+`max_budget_usd` limits estimated new spend on the current streaming SDK connection. Reconnecting starts a new budget period. The budget is an SDK stop condition. Use the Console for billing controls. The client computes turn cost from the difference in cumulative SDK costs, and shows `unknown` when it lacks a usable baseline or complete result. Token counts come from the SDK's per-turn usage. [SDK cost tracking](https://code.claude.com/docs/en/agent-sdk/cost-tracking)
+
+## Troubleshoot and uninstall
+
+- Run `claude-sdk-cli --doctor` for a local check of Python, SDK, key configuration, terminal encoding, file permissions, and subprocess isolation. The check makes no model request.
+- If text is garbled, run `claude-sdk-cli --doctor` and `locale charmap`. Use UTF-8 in your terminal, SSH session, and tmux, and choose a font with the glyphs you need.
+- For a 401, check whether the API key is complete, revoked, or expired. For a 403, check the organization, workspace, role, and model. [Claude API errors](https://platform.claude.com/docs/en/api/errors)
+- If the SDK reports a bubblewrap error, restart the updated client and use `claude-sdk-cli --doctor` to check isolation support.
+- If a key file has the wrong permissions, check its owner and set its mode with `chmod 600 ~/.config/claude-sdk/api_key`.
+- Run `uv tool uninstall claude-sdk-cli` to uninstall. To remove saved state, exit all client instances first, then remove the corresponding XDG directories listed above. The data directory includes session history.
+
+## Project Structure
+
+```text
+└── claude-sdk-cli/
+    ├── README.md
+    ├── install.sh
+    ├── packaging
+    │   └── bwrap.apparmor
+    ├── pyproject.toml
+    ├── src
+    │   └── claude_sdk_cli
+    ├── tests
+    │   └── test_usage.py
+    └── uv.lock
+```
+
+## Development
+
+```sh
+uv sync --locked
+uv run --locked claude-sdk-cli
+```
+
+`pyproject.toml` defines the package and `uv.lock` pins its dependencies. The implementation is in `src/claude_sdk_cli/` and tests are in `tests/`. The runtime uses four direct Python dependencies.
+
+| Package | Locked version | Purpose |
+|---|---|---|
+| claude-agent-sdk | 0.2.190 | Claude sessions, bundled engine, tools and permissions |
+| prompt-toolkit | 3.0.53 | Input editing, history, completion and approvals |
+| rich | 15.0.0 | Terminal output, Markdown and syntax highlighting |
+| tomlkit | 0.15.3 | Save configuration edits while preserving TOML comments |
+
+The development group adds pytest 9.2.0. Hatchling builds the distribution. Use `uv tree --locked --no-dev` for the runtime dependency tree or `uv tree --locked` to include the test dependencies.
+
+Run `uv run --locked pytest -q` for the default suite. It includes Chinese input, editing and multiline paste through a Linux pseudo-terminal, plus session handling, tool permissions, Git commands and usage accounting.
+
+On Linux with working bubblewrap, run the bundled Claude engine check with outbound networking disabled. The test uses a temporary project and a dummy key to check Skill discovery and local MCP startup.
+
+```sh
+(
+  test_root=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/claude-sdk-check-XXXXXX") || exit 1
+  trap 'rmdir -- "$test_root"' EXIT
+  bwrap --unshare-net --dev-bind / / --tmpfs "$test_root" --setenv SDK_CLI_OFFLINE_ENGINES 1 \
+    -- .venv/bin/python -m pytest --basetemp="$test_root/work" -q
+)
+```
+
+## Acknowledgments
+
+The README layout was generated in ReadmeAI's offline mode and edited for this project. [ReadmeAI](https://github.com/eli64s/readme-ai)

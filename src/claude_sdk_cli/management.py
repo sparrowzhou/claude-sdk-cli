@@ -1,0 +1,215 @@
+"""Local project skill and private MCP configuration commands."""
+from contextlib import contextmanager, suppress
+from dataclasses import replace
+import fcntl
+import os
+import re
+import stat
+import tomllib
+from uuid import uuid4
+
+import tomlkit
+
+from .config import private_open, validate_skill_names, write_private_text
+from .integrations import configured_mcp, skill_body
+
+SERVER_TEMPLATE = '''# Set trusted to true to enable this server on the next task.
+# For stdio use type = "stdio", command = "/absolute/path", args = [].
+trusted = false
+type = "http"
+url = ""
+'''
+
+
+def read_settings(path):
+    with private_open(path, os.O_RDONLY) as stream:
+        return tomlkit.parse(stream.read())
+
+
+def save_settings(agent, command, action, name, original=None, spec=None):
+    path = agent.paths.config / "config.toml"
+    with private_open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, "r+") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        doc = read_settings(path)
+        if command == "/skills":
+            projects = doc.setdefault("project_skills", {})
+            names = projects.get(str(agent.root), [])
+            validate_skill_names(names)
+            names = [n for n in names if n != name]
+            if action == "enable":
+                names.append(name)
+                doc.setdefault("agent", {})["load_project_settings"] = True
+            projects[str(agent.root)] = names
+        else:
+            servers = doc.setdefault("mcp", {})
+            if servers.get(name) != original:
+                raise ValueError("The server configuration changed. Reopen it and try again.")
+            if action == "remove":
+                del servers[name]
+            else:
+                servers[name] = spec
+        settings = doc.unwrap()
+        updated = replace(agent.config, mcp=settings.get("mcp", {}),
+                          project_skills=settings.get("project_skills", {}),
+                          load_project_settings=settings.get("agent", {}).get("load_project_settings", False))
+        servers = configured_mcp(updated)
+        write_private_text(path, tomlkit.dumps(doc))
+        agent.config.mcp = updated.mcp
+        agent.config.project_skills = updated.project_skills
+        agent.config.load_project_settings = updated.load_project_settings
+        agent.mcp = servers
+
+
+@contextmanager
+def skill_directory(root, name, create=False):
+    """Yield the locked directory fd, or None if a non-creating lookup misses."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(root, flags)
+    try:
+        for part in (".claude", "skills", name):
+            if create:
+                with suppress(FileExistsError):
+                    os.mkdir(part, 0o700, dir_fd=fd)
+            try:
+                child = os.open(part, flags, dir_fd=fd)
+            except FileNotFoundError:
+                if create:
+                    raise
+                yield None
+                return
+            os.close(fd)
+            fd = child
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def read_skill(fd):
+    if fd is None:
+        return None
+    try:
+        file = os.open("SKILL.md", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(file, encoding="utf-8") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 128 * 1024:
+            raise ValueError("Expected a regular SKILL.md of at most 128 KiB.")
+        return stream.read()
+
+
+def save_skill(root, name, original, content):
+    with skill_directory(root, name, create=True) as fd:
+        if read_skill(fd) != original:
+            raise ValueError("The skill changed while editing. Reopen it and try again.")
+        temp = ".skill-" + uuid4().hex
+        file = os.open(temp, os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o600, dir_fd=fd)
+        try:
+            with os.fdopen(file, "w", encoding="utf-8") as stream:
+                stream.write(content)
+            os.replace(temp, "SKILL.md", src_dir_fd=fd, dst_dir_fd=fd)
+        finally:
+            with suppress(FileNotFoundError):
+                os.unlink(temp, dir_fd=fd)
+
+
+async def manage(agent, command, action, name=None):
+    path = agent.paths.config / "config.toml"
+    settings = read_settings(path).unwrap()
+    skill = command == "/skills"
+    entries = settings.get("mcp", {})
+    enabled = settings.get("project_skills", {}).get(str(agent.root), [])
+    folder = agent.root / ".claude/skills"
+    if action == "list":
+        if skill:
+            names = set(enabled)
+            if folder.resolve() == folder and folder.is_dir():
+                names.update(p.parent.name for p in folder.glob("*/SKILL.md") if p.resolve() == p)
+            for item in sorted(names):
+                active = item in enabled and settings.get("agent", {}).get("load_project_settings", False)
+                agent.render.line(f"{item}  {'enabled' if active else 'disabled'}")
+        else:
+            names = entries
+            for item, server in sorted(entries.items()):
+                agent.render.line(f"{item}  {server.get('type', 'stdio')}  "
+                                  f"{'trusted' if server.get('trusted') is True else 'disabled'}")
+        if not names:
+            agent.render.line("No project skills." if skill else "No MCP servers configured.")
+        return
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*" if skill else r"[A-Za-z0-9_-]+", name):
+        raise ValueError("Invalid skill or server name.")
+    removal_error = None
+    if skill and action in ("edit", "remove"):
+        with skill_directory(agent.root, name) as fd:
+            content = read_skill(fd)
+        if action == "edit":
+            edited = await agent.terminal.edit_text(f"skill {name}", content or "")
+            if edited is None:
+                return
+            if (agent.key and agent.key in edited) or not edited.strip() or len(edited.encode()) > 128 * 1024:
+                raise ValueError("A skill must contain instructions, fit in 128 KiB and omit the API key.")
+            skill_body(name, edited)
+            save_skill(agent.root, name, content, edited)
+            path = folder / name / "SKILL.md"
+        elif action == "remove":
+            path = folder / name / "SKILL.md"
+            if content is None and name not in enabled:
+                raise ValueError(f"No project skill named {name}.")
+            reason = f"Remove {path} and its project selection?"
+            if await agent.terminal.approve("Remove skill", {}, reason, False) != "y":
+                agent.render.line("Canceled.")
+                return
+            with skill_directory(agent.root, name) as fd:
+                if read_skill(fd) != content:
+                    raise ValueError("The skill changed during confirmation. Run the command again.")
+                save_settings(agent, command, action, name)
+                if content is not None:
+                    try:
+                        os.unlink("SKILL.md", dir_fd=fd)
+                    except OSError as exc:
+                        removal_error = exc
+    elif skill and action == "enable":
+        with skill_directory(agent.root, name) as fd:
+            content = read_skill(fd)
+            if content is None:
+                raise ValueError(f"Create the skill first with /skills edit {name}.")
+            skill_body(name, content)
+            save_settings(agent, command, action, name)
+    elif skill:
+        save_settings(agent, command, action, name)
+    else:
+        original = entries.get(name)
+        spec = None
+        if original is None and action != "edit":
+            raise ValueError(f"No MCP server named {name}.")
+        if action == "edit":
+            edited = await agent.terminal.edit_text(f"MCP server {name}",
+                                                   tomlkit.dumps(original) if original is not None else SERVER_TEMPLATE)
+            if edited is None:
+                return
+            if agent.key and agent.key in edited:
+                raise ValueError("MCP configuration contains the client API key.")
+            spec = tomllib.loads(edited)
+            kind = spec.get("type", "stdio")
+            permitted = {"command", "args", "env"} if kind == "stdio" else {"url"}
+            if spec.keys() - ({"type", "trusted"} | permitted) or type(spec.get("trusted", False)) is not bool:
+                raise ValueError("Invalid MCP server fields or trust setting.")
+            configured_mcp(replace(agent.config, mcp={name: {**spec, "trusted": True}}))
+        elif action in ("enable", "disable"):
+            spec = {**original, "trusted": action == "enable"}
+        save_settings(agent, command, action, name, original, spec)
+    if skill and action == "remove":
+        if not removal_error:
+            agent.render.line(f"Removed project skill: {name}")
+    else:
+        agent.render.line(f"Saved to {path}")
+    if agent.client:
+        await agent.detach()
+    if agent.plugin:
+        agent.plugin.cleanup()
+        agent.plugin = None
+    if removal_error:
+        raise ValueError(f"Skill disabled. Could not remove {path}: {removal_error}")
+    if action != "remove" and not agent.subprocess_isolated:
+        agent.render.line("Activation requires working subprocess isolation. Check --doctor.")

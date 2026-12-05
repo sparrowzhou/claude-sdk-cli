@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+.env
+api_key
+.ruff_cache/
+dist/
+.env.*
+*.pem
+*.key
+.git-credentials
+.credentials.json
+config.toml
+system_prompt.md
+usage.jsonl
+*.log

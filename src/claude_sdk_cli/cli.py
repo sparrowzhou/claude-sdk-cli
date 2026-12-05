@@ -1,0 +1,134 @@
+import argparse
+import asyncio
+from importlib.metadata import version
+import logging
+import os
+from pathlib import Path
+import stat
+import sys
+
+from claude_agent_sdk import ClaudeSDKError
+
+from .agent import Agent, sandbox_available
+from .auth import AuthError, bundled_engine, conflicts, get_key, isolated_process, read_key
+from .commands import dispatch
+from .config import EFFORTS, Paths, load_config, model_name
+from .renderer import Renderer, clean_text
+from .terminal import Terminal
+from .usage import Usage
+
+
+def arguments(argv):
+    parser = argparse.ArgumentParser(prog="claude-sdk-cli", description="Terminal client for the Claude Agent SDK")
+    parser.add_argument("--model", metavar="MODEL", help="opus, sonnet, haiku, or a full Claude model ID")
+    parser.add_argument("--effort", choices=EFFORTS, help="reasoning effort")
+    parser.add_argument("--cwd", type=Path, default=Path.cwd(), help="project directory")
+    parser.add_argument("--resume", metavar="SESSION", help="resume a session by number, title, or UUID")
+    parser.add_argument("--no-color", action="store_true", help="disable color")
+    parser.add_argument("--doctor", action="store_true", help="check local configuration without API calls")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version('claude-sdk-cli')}")
+    return parser.parse_args(argv)
+
+
+def doctor(paths):
+    print(f"Python {sys.version.split()[0]} · Claude Agent SDK {version('claude-agent-sdk')}")
+    encoding = sys.stdout.encoding or "unknown"
+    print(f"Terminal encoding: {encoding}")
+    for target in (paths.config, paths.config / "config.toml", paths.key, paths.data,
+                   paths.engine, paths.state, paths.state / "logs"):
+        try:
+            info = target.lstat()
+        except FileNotFoundError:
+            print(f"{target}: missing")
+            continue
+        acceptable = not stat.S_ISLNK(info.st_mode) and not info.st_mode & 0o077 and info.st_uid == os.getuid()
+        print(f"{target} · {stat.S_IMODE(info.st_mode):04o} · {'private' if acceptable else 'check permissions and ownership'}")
+    try:
+        _, source = read_key(paths, os.environ)
+        print(f"API key: {source}. Local check only.")
+    except (ValueError, OSError):
+        print("API key: check file permissions or key format.")
+    names = conflicts(os.environ)
+    print("Conflicting variables isolated: " + (", ".join(names) if names else "none"))
+    try:
+        print(f"SDK engine: {bundled_engine()}")
+    except RuntimeError as exc:
+        print(f"SDK engine: {exc}")
+        return 1
+    isolated = sandbox_available()
+    print(f"Linux subprocess isolation: {'available' if isolated else 'missing bubblewrap, socat, or usable namespaces'}")
+    if not isolated:
+        print("File tools are available. Bash, skills, and MCP are disabled.")
+    return 0
+
+
+async def run(args, config, paths, root, key, source, engine):
+    render = Renderer(config, key)
+    terminal = Terminal(config, paths.data / "history", render, lambda: agent.sessions.entries())
+    usage = Usage(paths.data / "usage.jsonl", config.persist_usage)
+    agent = Agent(config, paths, root, key, source, engine, render, terminal, usage)
+    try:
+        if args.resume:
+            await agent.resume(args.resume)
+        agent.status()
+        render.line("Press ? or Tab for commands. Use /help for shortcuts.")
+        while True:
+            try:
+                text = await terminal.read()
+            except EOFError:
+                return 0
+            if not text.strip():
+                continue
+            if key in text:
+                render.line("Input contains an API key and was blocked.", "red")
+                continue
+            try:
+                if text.lstrip().startswith("/"):
+                    if not await dispatch(text, agent, terminal):
+                        return 0
+                else:
+                    await agent.turn(text)
+            except AuthError:
+                raise
+            except (ValueError, RuntimeError, OSError, ClaudeSDKError) as exc:
+                render.line(render.clean(exc)[:700], "red")
+    finally:
+        await agent.close()
+
+
+def main(argv=None):
+    args = arguments(argv)
+    paths = Paths.discover()
+    if args.doctor:
+        return doctor(paths)
+    key = ""
+    try:
+        root = args.cwd.expanduser().resolve(strict=True)
+        if not root.is_dir():
+            raise ValueError("The project path must be a directory.")
+        paths.prepare()
+        config = load_config(paths)
+        if args.model:
+            config.model = model_name(args.model)
+        if args.effort:
+            config.effort = args.effort
+        config.color = config.color and not args.no_color and "NO_COLOR" not in os.environ
+        if not all((stream.encoding or "").lower().replace("-", "") == "utf8"
+                   for stream in (sys.stdin, sys.stdout)):
+            raise ValueError("A UTF-8 terminal is required. Restart with LANG=C.UTF-8.")
+        engine = bundled_engine()
+        key, source = get_key(paths)
+        # SDK exceptions and subprocess diagnostics are shown through the redacting renderer.
+        sdk_log = logging.getLogger("claude_agent_sdk")
+        previous_level = sdk_log.level
+        try:
+            sdk_log.setLevel(logging.CRITICAL + 1)
+            with isolated_process(paths.engine):
+                return asyncio.run(run(args, config, paths, root, key, source, engine))
+        finally:
+            sdk_log.setLevel(previous_level)
+    except (AuthError, ValueError, RuntimeError, OSError, EOFError, ClaudeSDKError) as exc:
+        print("Error: " + clean_text(exc, key)[:700], file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
