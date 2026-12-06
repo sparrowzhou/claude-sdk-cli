@@ -13,6 +13,7 @@ from .agent import Agent, sandbox_available
 from .auth import AuthError, bundled_engine, conflicts, get_key, isolated_process, read_key
 from .commands import dispatch
 from .config import EFFORTS, Paths, load_config, model_name
+from . import maintenance
 from .renderer import Renderer, clean_text
 from .terminal import Terminal
 from .usage import Usage
@@ -25,9 +26,24 @@ def arguments(argv):
     parser.add_argument("--cwd", type=Path, default=Path.cwd(), help="project directory")
     parser.add_argument("--resume", metavar="SESSION", help="resume a session by number, title, or UUID")
     parser.add_argument("--no-color", action="store_true", help="disable color")
-    parser.add_argument("--doctor", action="store_true", help="check local configuration without API calls")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--doctor", action="store_true", help="check local configuration without API calls")
+    action.add_argument("--update", action="store_true",
+                        help="upgrade this client with the installer from GitHub (default: latest main)")
+    action.add_argument("--uninstall", action="store_true",
+                        help="remove this client, then ask whether to delete its saved data")
+    parser.add_argument("--ref", metavar="REF", help="with --update: branch, tag, or commit to install")
+    parser.add_argument("--purge", action="store_true",
+                        help="with --uninstall: also delete config, API key file, sessions, and usage data")
+    parser.add_argument("--yes", action="store_true",
+                        help="with --uninstall: don't ask; keeps saved data unless --purge is given")
     parser.add_argument("--version", action="version", version=f"%(prog)s {version('claude-sdk-cli')}")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.ref is not None and not args.update:
+        parser.error("--ref requires --update")
+    if (args.purge or args.yes) and not args.uninstall:
+        parser.error("--purge and --yes require --uninstall")
+    return args
 
 
 def doctor(paths):
@@ -101,6 +117,10 @@ def main(argv=None):
     paths = Paths.discover()
     if args.doctor:
         return doctor(paths)
+    if args.update:
+        return maintenance.update(args.ref)
+    if args.uninstall:
+        return maintenance.uninstall(paths, purge=args.purge, assume_yes=args.yes)
     key = ""
     try:
         root = args.cwd.expanduser().resolve(strict=True)
