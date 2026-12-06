@@ -39,6 +39,32 @@ def find_uv():
     return None
 
 
+def command_on_path(argv0=None, search=None):
+    """Describe whether typing the command in this shell runs this copy.
+
+    `argv0` is how this program was started (sys.argv[0]): a shell that found the
+    command on PATH passes its full path, so its directory is the install's bin directory.
+    """
+    argv0 = sys.argv[0] if argv0 is None else argv0
+    here = Path(os.path.abspath(argv0)) if Path(argv0).name == TOOL else None
+    found = shutil.which(TOOL, path=search)
+    if found and (here is None or same_file(found, here)):
+        return f"Command on PATH: {found}"
+    if found:
+        return f"Command on PATH: {found} is another copy, not this one ({here}). Remove it or put {here.parent} first."
+    if here is None:
+        return f"Command on PATH: {TOOL} not found."
+    return (f"Command on PATH: not found, so typing {TOOL} fails. Add {here.parent} to PATH, "
+            "or run the installer with --update-path.")
+
+
+def same_file(left, right):
+    try:
+        return Path(left).resolve() == Path(right).resolve()
+    except OSError:
+        return False
+
+
 def tool_environment(uv):
     """Return the directory of the uv tool install, or None when uv can't say."""
     try:

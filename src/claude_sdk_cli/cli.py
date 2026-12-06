@@ -64,6 +64,7 @@ def doctor(paths):
         print(f"API key: {source}. Local check only.")
     except (ValueError, OSError):
         print("API key: check file permissions or key format.")
+    print(maintenance.command_on_path())
     names = conflicts(os.environ)
     print("Conflicting variables isolated: " + (", ".join(names) if names else "none"))
     try:
