@@ -83,8 +83,10 @@ def doctor(paths):
 
 
 async def run(args, config, paths, root, key, source, engine):
+    from .attachments import prepare
+
     render = Renderer(config, key)
-    terminal = Terminal(config, paths.data / "history", render, lambda: agent.sessions.entries())
+    terminal = Terminal(config, paths.data / "history", render, lambda: agent.sessions.entries(), root)
     usage = Usage(paths.data / "usage.jsonl", config.persist_usage)
     agent = Agent(config, paths, root, key, source, engine, render, terminal, usage)
     try:
@@ -107,7 +109,9 @@ async def run(args, config, paths, root, key, source, engine):
                     if not await dispatch(text, agent, terminal):
                         return 0
                 else:
-                    await agent.turn(text)
+                    prompt = await prepare(text, agent, terminal)
+                    if prompt is not None:
+                        await agent.turn(prompt)
             except AuthError:
                 raise
             except (ValueError, RuntimeError, OSError, ClaudeSDKError) as exc:
