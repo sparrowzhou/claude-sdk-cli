@@ -94,6 +94,8 @@ async def run(args, config, paths, root, key, source, engine):
         if args.resume:
             await agent.resume(args.resume)
         agent.status()
+        if args.resume:
+            agent.show_history()
         render.line("Press ? or Tab for commands. Use /help for shortcuts.")
         while True:
             try:
