@@ -10,7 +10,9 @@ from .auth import CONFLICT, KEY_VAR
 from .config import private_open, validate_skill_names, write_private_text
 
 
-LINUX_ARGUMENT_LIMIT = 128 * 1024
+# Linux limits one argument to 128 KiB (MAX_ARG_STRLEN). macOS has no per-argument limit
+# but caps all arguments and the environment at 1 MiB (ARG_MAX), so 128 KiB fits both.
+ARGUMENT_LIMIT = 128 * 1024
 PROMPT_FILES = ("CLAUDE.md", ".claude/CLAUDE.md")
 
 
@@ -58,10 +60,10 @@ def project_prompt(root):
 def read_custom_prompt(path):
     try:
         with private_open(path, os.O_RDONLY) as stream:
-            content = stream.read(LINUX_ARGUMENT_LIMIT)
+            content = stream.read(ARGUMENT_LIMIT)
     except FileNotFoundError:
         return None
-    if len(content) >= LINUX_ARGUMENT_LIMIT:
+    if len(content) >= ARGUMENT_LIMIT:
         raise ValueError("The custom system prompt is too large for the SDK.")
     return content
 
@@ -82,7 +84,7 @@ def system_prompt(root, custom, load_project=False):
         append = f"Custom instructions:\n{custom.strip()}\n{append}"
     if "\x00" in append:
         raise ValueError("The system prompt contains a NUL character.")
-    if len(append.encode("utf-8")) + len("--append-system-prompt=") >= LINUX_ARGUMENT_LIMIT:
+    if len(append.encode("utf-8")) + len("--append-system-prompt=") >= ARGUMENT_LIMIT:
         raise ValueError("The combined custom prompt and CLAUDE.md are too large for the SDK.")
 
     preset = {"type": "preset", "preset": "claude_code", "append": append}
