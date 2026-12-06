@@ -328,6 +328,7 @@ Eligible Claude Max, Ultra, and Team plans include monthly API credits. Anthropi
 └── claude-sdk-cli/
     ├── .github
     │   └── workflows
+    │       ├── ci.yml
     │       └── release.yml
     ├── README.md
     ├── install.sh
