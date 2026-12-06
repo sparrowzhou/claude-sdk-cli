@@ -207,6 +207,7 @@ async def dispatch(text, agent, terminal):
     elif command == "/resume" and value:
         info = await agent.resume(value)
         line(f"Resumed: {session_title(info)}  |  {info.session_id}")
+        agent.show_history()
     elif command in ("/sessions", "/resume"):
         sessions = agent.sessions.entries(refresh=True)
         if not sessions:

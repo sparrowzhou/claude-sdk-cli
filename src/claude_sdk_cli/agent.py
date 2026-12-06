@@ -15,6 +15,7 @@ from claude_agent_sdk import (
 )
 
 from .auth import AuthError, engine_env
+from .history import show_recent
 from .integrations import (
     PROMPT_FILES, configured_mcp, project_plugin, read_custom_prompt, save_custom_prompt,
     system_prompt,
@@ -205,6 +206,11 @@ class Agent:
         )
         if not self.subprocess_isolated:
             self.render.line("Bash, skills, and MCP are disabled because subprocess isolation is unavailable.", "yellow")
+
+    def show_history(self):
+        """Print the last exchanges of the current session so a resumed session has context."""
+        if self.identifier:
+            show_recent(self.render, self.root, self.identifier, show_tools=self.config.show_tool_calls)
 
     def running_config(self):
         def on_off(value):
