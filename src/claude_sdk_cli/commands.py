@@ -166,6 +166,7 @@ async def dispatch(text, agent, terminal):
             line(f"{name:<14} {help_text}")
         line("Enter submits · Alt+Enter adds a line · Tab completes · ? shows contextual help")
         line("Ctrl+C interrupts or clears input. At an empty prompt, Ctrl+C or Ctrl+D exits.")
+        line("Type @path to attach a file or image. Wildcards such as @src/*.py attach several files.")
         line("Unique prefixes execute directly. Use | include REGEX or | exclude REGEX on listing commands.")
     elif command == "/model":
         if value is None:

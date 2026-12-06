@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# No API key is used anywhere in this workflow. The tests use a dummy key and
+# offline stand-ins for the model, and the engine check runs with networking off.
+env:
+  UV_PYTHON: "3.12"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      # Ubuntu 24.04 blocks unprivileged user namespaces unless bwrap has its own
+      # AppArmor profile. Use the profile this repository ships for that purpose.
+      - name: Install bubblewrap and socat (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap socat
+          if [ -d /etc/apparmor.d ]; then
+            sudo install -m 0644 packaging/bwrap.apparmor /etc/apparmor.d/bwrap
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          fi
+          bwrap --unshare-net --dev-bind / / -- true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Run tests
+        run: uv run --locked pytest -q
+
+      # The README's offline check of the bundled Claude engine: Skill discovery
+      # and local MCP startup, inside a network namespace with no outbound access.
+      - name: Bundled engine check without network (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          test_root=$(mktemp -d "$RUNNER_TEMP/claude-sdk-check-XXXXXX")
+          bwrap --unshare-net --dev-bind / / --tmpfs "$test_root" --setenv SDK_CLI_OFFLINE_ENGINES 1 \
+            -- .venv/bin/python -m pytest --basetemp="$test_root/work" -q tests/test_installed_claude.py
+
+  install:
+    name: One-line install (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # On a pull request, install the PR's own head commit; on main, this commit.
+      REF: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Allow bubblewrap under AppArmor
+        run: |
+          if [ -d /etc/apparmor.d ]; then
+            sudo install -m 0644 packaging/bwrap.apparmor /etc/apparmor.d/bwrap
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          fi
+
+      # Same path as `curl ... | sh -s -- --ref REF`: the script is read from a
+      # pipe and downloads that commit's source archive from GitHub. No uv is
+      # preinstalled here, so the installer also fetches uv the way users get it.
+      - name: Install from a pipe at this commit
+        run: sh -s -- --ref "$REF" < install.sh
+
+      - name: Check the installed client
+        run: |
+          cli="$HOME/.local/bin/claude-sdk-cli"
+          "$cli" --version
+          "$cli" --doctor | tee doctor.txt
+          grep -q 'Linux subprocess isolation: available' doctor.txt
