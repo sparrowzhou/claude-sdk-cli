@@ -10,6 +10,7 @@ import sys
 from claude_agent_sdk import ClaudeSDKError
 
 from .agent import Agent, sandbox_available
+from .attachments import prepare
 from .auth import AuthError, bundled_engine, conflicts, get_key, isolated_process, read_key
 from .commands import dispatch
 from .config import EFFORTS, Paths, load_config, model_name
@@ -64,7 +65,7 @@ def doctor(paths):
 
 async def run(args, config, paths, root, key, source, engine):
     render = Renderer(config, key)
-    terminal = Terminal(config, paths.data / "history", render, lambda: agent.sessions.entries())
+    terminal = Terminal(config, paths.data / "history", render, lambda: agent.sessions.entries(), root)
     usage = Usage(paths.data / "usage.jsonl", config.persist_usage)
     agent = Agent(config, paths, root, key, source, engine, render, terminal, usage)
     try:
@@ -87,7 +88,9 @@ async def run(args, config, paths, root, key, source, engine):
                     if not await dispatch(text, agent, terminal):
                         return 0
                 else:
-                    await agent.turn(text)
+                    prompt = await prepare(text, agent, terminal)
+                    if prompt is not None:
+                        await agent.turn(prompt)
             except AuthError:
                 raise
             except (ValueError, RuntimeError, OSError, ClaudeSDKError) as exc:

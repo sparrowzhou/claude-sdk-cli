@@ -36,6 +36,7 @@ Run Claude from a regular Linux terminal, SSH session, or tmux pane. The client 
 ## Features
 
 - Streaming Markdown, UTF-8 input, and inline command completion.
+- Attach files and images with `@path`, including wildcards such as `@src/*.py`.
 - Named sessions, branching, context inspection and compaction, and configurable tool approvals.
 - Local cost estimates, per-session token counts, and a 12-month activity chart.
 - Project Skills, trusted MCP servers, custom prompts, and confirmed Git commit and revert commands.
@@ -180,6 +181,26 @@ The terminal supports Unicode input and multiline paste. Rich renders streaming 
 | `/rollback REVISION` | Preview a commit and confirm a local Git revert |
 | `/clear` | Clear the screen |
 | `/exit` | Exit the client |
+
+### Attaching files and images
+
+Type `@` and a path anywhere in a message to send that file's contents with it. Paths are relative to the project, and `~/` and absolute paths work too. Tab completes paths after `@`.
+
+```text
+Explain @src/claude_sdk_cli/agent.py
+Compare @src/*.py with @README.md
+Summarize @docs/**/*.md
+What is wrong in @screenshot.png?
+Describe @clipboard
+```
+
+- **Wildcards:** `*`, `?` and `[...]` match files, and `**` matches any number of directories. Wildcards work inside the project only, skip hidden files and files Git ignores, and attach at most 20 files. The client lists the matched files and asks `Send? [Y/n]` before sending.
+- **Images:** PNG, JPEG, GIF and WebP files are sent as images, up to 3.75 MB each. `@clipboard` attaches an image copied to the desktop clipboard (needs `wl-paste` on Wayland or `xclip` on X11, or a Mac). Over SSH there is no desktop clipboard, so copy the screenshot to the server and use its path.
+- **Text:** other files must be UTF-8 text, up to 256 KiB each and 512 KiB per message. Other binary files are refused.
+- **Paths with spaces:** quote them, as in `@"My Notes.md"`, or escape the space with a backslash, as terminals do when a file is dragged in.
+- **Literal `@`:** write `@@` to send a plain `@`. Words such as `@property` that are not files stay as text, and email addresses are left alone.
+
+Attachments follow the same rules as Claude's Read tool. Protected paths such as `~/.ssh`, `~/.aws`, `.env` and key files are refused, as are files containing an Anthropic API key. A file outside the project is refused in `read` mode and otherwise shown as outside the project with `Send? [y/N]`. Piped input sends wildcard matches without asking and refuses files outside the project.
 
 ### Sessions and model settings
 

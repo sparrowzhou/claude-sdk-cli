@@ -48,6 +48,11 @@ ERRORS = {
 }
 
 
+async def user_message(content):
+    """Wrap content blocks (text and images) as one streamed user message."""
+    yield {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}
+
+
 class Agent:
     def __init__(self, config, paths, root, key, key_source, engine, render, terminal, usage):
         self.config = config
@@ -459,7 +464,7 @@ class Agent:
                 self.render.line("Interrupted.")
                 return
             submitted = True
-            await self.client.query(prompt)
+            await self.client.query(prompt if isinstance(prompt, str) else user_message(prompt))
             result = None
             compacted = False
             async for message in self.client.receive_response():
