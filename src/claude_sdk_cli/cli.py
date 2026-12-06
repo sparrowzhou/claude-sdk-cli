@@ -10,7 +10,6 @@ import sys
 from claude_agent_sdk import ClaudeSDKError
 
 from .agent import Agent, sandbox_available
-from .attachments import prepare
 from .auth import AuthError, bundled_engine, conflicts, get_key, isolated_process, read_key
 from .commands import dispatch
 from .config import EFFORTS, Paths, load_config, model_name
@@ -64,6 +63,8 @@ def doctor(paths):
 
 
 async def run(args, config, paths, root, key, source, engine):
+    from .attachments import prepare
+
     render = Renderer(config, key)
     terminal = Terminal(config, paths.data / "history", render, lambda: agent.sessions.entries(), root)
     usage = Usage(paths.data / "usage.jsonl", config.persist_usage)
