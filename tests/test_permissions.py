@@ -1,9 +1,10 @@
 import asyncio
+import os
 from pathlib import Path
 
 from claude_agent_sdk import ToolPermissionContext
 
-from claude_sdk_cli.permissions import Permissions, bash_programs
+from claude_sdk_cli.permissions import Permissions, bash_programs, heredoc_split
 
 
 def test_path_and_tool_policy(paths, tmp_path):
@@ -251,3 +252,158 @@ def test_approvals_are_saved_per_session_and_can_be_inherited(paths, tmp_path):
     stored.write_text("not json")
     reloaded.load(paths.data, second)
     assert reloaded.approved == set()
+
+
+def sandboxed_full(root, paths, tmp_path, mode="full"):
+    policy = Permissions(root, paths, mode, None, lambda *_: None)
+    policy.sandboxed_bash = True
+    temp = tmp_path / "tmp" / f"claude-{os.getuid()}"
+    temp.mkdir(parents=True, mode=0o700)
+    temp.chmod(0o700)
+    policy.temp_alias = temp
+    return policy, temp
+
+
+def test_full_mode_file_tools_cover_the_whole_sandbox_temp_dir(paths, tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    policy, temp = sandboxed_full(root, paths, tmp_path)
+    (temp / "guide.txt").write_text("x")
+    for name, fields in (
+        ("Read", {"file_path": str(temp / "guide.txt")}),
+        ("Write", {"file_path": str(temp / "ggscripts" / "schema.cjs")}),
+        ("Write", {"file_path": str(temp / "fix-ui.cjs")}),
+        ("Edit", {"file_path": str(temp / "guide.txt")}),
+        ("Glob", {"path": str(temp), "pattern": "**/*.cjs"}),
+        ("Grep", {"path": str(temp), "pattern": "x"}),
+    ):
+        assert policy.decide(name, fields).action == "allow", (name, fields)
+    (temp / "key").symlink_to(paths.key)
+    (temp / "out").symlink_to(tmp_path)
+    (tmp_path / "victim").write_text("x")
+    os.link(tmp_path / "victim", temp / "linked")
+    for name, fields in (
+        ("Read", {"file_path": str(temp / "key")}),
+        ("Write", {"file_path": str(temp / "out" / "victim")}),
+        ("Write", {"file_path": str(temp / ".." / "escape.txt")}),
+        ("Edit", {"file_path": str(temp / "linked")}),
+        ("Write", {"file_path": str(temp / ".env")}),
+        ("Read", {"file_path": str(temp)}),
+    ):
+        assert policy.decide(name, fields).action == "deny", (name, fields)
+    # Without the sandbox there is no sandbox temp directory.
+    policy.sandboxed_bash = False
+    assert policy.decide("Write", {"file_path": str(temp / "fix-ui.cjs")}).action == "ask"
+    policy.sandboxed_bash = True
+    # A directory others can write to, or one replaced by a symlink, is not trusted.
+    temp.chmod(0o777)
+    assert policy.decide("Write", {"file_path": str(temp / "fix-ui.cjs")}).action == "ask"
+    temp.chmod(0o700)
+    moved = tmp_path / "moved"
+    temp.rename(moved)
+    temp.symlink_to(moved)
+    assert policy.decide("Write", {"file_path": str(temp / "fix-ui.cjs")}).action == "deny"
+
+
+def test_sandbox_temp_dir_reached_through_a_symlinked_parent(paths, tmp_path):
+    # macOS: the engine uses /tmp/claude-<uid>, and /tmp links to /private/tmp.
+    root = tmp_path / "project"
+    root.mkdir()
+    policy, temp = sandboxed_full(root, paths, tmp_path)
+    alias = tmp_path / "short"
+    alias.symlink_to(temp.parent)
+    policy.temp_alias = alias / temp.name
+    assert policy.decide("Write", {"file_path": str(alias / temp.name / "a.cjs")}).action == "allow"
+    assert policy.decide("Write", {"file_path": str(temp / "a.cjs")}).action == "allow"
+    (temp / "inner").symlink_to(root)
+    assert policy.decide("Write", {"file_path": str(alias / temp.name / "inner" / "a.py")}).action == "deny"
+
+
+def test_ask_mode_approves_the_sandbox_temp_dir_once(paths, tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    policy, temp = sandboxed_full(root, paths, tmp_path, mode="ask")
+    first = policy.decide("Write", {"file_path": str(temp / "gg" / "schema.cjs")})
+    assert first.action == "ask"
+    assert first.scope.label == f"Always allow edits to files under {temp} in this session"
+    policy.grant(first.scope)
+    assert policy.decide("Write", {"file_path": str(temp / "gg" / "fix-ui.cjs")}).action == "allow"
+    assert policy.decide("Read", {"file_path": str(temp / "gg" / "fix-ui.cjs")}).action == "ask"
+    assert policy.decide("Write", {"file_path": str(tmp_path / "elsewhere.cjs")}).action == "ask"
+
+
+def test_full_mode_reads_outside_the_project_like_sandboxed_bash(paths, tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "design.md").write_text("x")
+    (shared / ".env").write_text("x")
+    policy, _ = sandboxed_full(root, paths, tmp_path)
+    assert policy.decide("Read", {"file_path": str(shared / "design.md")}).action == "allow"
+    assert policy.decide("Grep", {"path": str(shared), "pattern": "x"}).action == "allow"
+    assert policy.decide("Glob", {"path": str(shared), "pattern": "*.md"}).action == "allow"
+    assert policy.decide("Read", {"file_path": str(shared / ".env")}).action == "deny"
+    assert policy.decide("Read", {"file_path": str(paths.key)}).action == "deny"
+    # A search whose tree holds protected files still asks.
+    assert policy.decide("Grep", {"path": str(tmp_path), "pattern": "x"}).action == "ask"
+    assert policy.decide("Grep", {"path": "/", "pattern": "x"}).action == "ask"
+    # Writes outside the project and the temp directory still ask.
+    assert policy.decide("Write", {"file_path": str(shared / "new.md")}).action == "ask"
+    policy.sandboxed_bash = False
+    assert policy.decide("Read", {"file_path": str(shared / "design.md")}).action == "ask"
+    policy.sandboxed_bash = True
+    policy.mode = "edit"
+    assert policy.decide("Read", {"file_path": str(shared / "design.md")}).action == "ask"
+
+
+def test_heredoc_split_only_frees_quoted_data_bodies():
+    shell, data = heredoc_split("cat > a.cjs <<'EOF'\nrm -rf x\nEOF\nnode a.cjs")
+    assert data == ["rm -rf x"] and "rm -rf" not in shell and "node a.cjs" in shell
+    for command in (
+        "cat > a.sh <<EOF\nrm -rf x\nEOF",
+        "bash <<'EOF'\nrm -rf x\nEOF",
+        "cat <<'EOF' | sh\nrm -rf x\nEOF",
+        "echo \"<<'EOF'\"\nrm -rf x\nEOF",
+        "echo hi # <<'EOF'\nrm -rf x\nEOF",
+        "echo '\n<<'EOF'\nrm -rf x\nEOF",
+        "cat <<'EOF'\nrm -rf x",
+        "cat <<'EOF'\"\nrm -rf x\nEOF",
+        "cat <<'EOF'\nrm -rf x\nEOF\necho $'a'",
+    ):
+        assert "rm -rf x" in heredoc_split(command)[0], command
+    shell, data = heredoc_split("python3 - <<-'PY'\n\tprint(1)\n\tPY\necho ok")
+    assert data == ["\tprint(1)"] and shell.endswith("echo ok")
+
+
+def test_full_mode_bash_runs_long_heredocs_and_keeps_real_blocks(paths, tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    policy, _ = sandboxed_full(root, paths, tmp_path)
+    body = "\n".join(f"s = s.split('a{n}').join('b{n}'); // soft-delete rows via .find(x) -delete"
+                     for n in range(60))
+    script = f"mkdir -p $TMPDIR/gg && cat > $TMPDIR/gg/fix-ui.cjs <<'EOF'\n{body}\nEOF\nnode $TMPDIR/gg/fix-ui.cjs ."
+    assert len(script) > 1800
+    assert policy.decide("Bash", {"command": script}).action == "allow"
+    python = "python3 - <<'EOF'\nimport os\nos.chmod('a', 0o644)  # not chmod -R\nEOF"
+    assert policy.decide("Bash", {"command": python}).action == "allow"
+    for command in (
+        "tar --exclude=./.claude --exclude=./.env -cf - . | (cd ../next && tar xf -)",
+        "grep -rn TODO --exclude-dir=.claude .",
+    ):
+        assert policy.decide("Bash", {"command": command}).action == "allow", command
+    for command in (
+        "rm -rf .vitest-data && npx vitest run",
+        f"cat > x <<EOF\n{body}\nEOF",
+        "bash <<'EOF'\nrm -rf src\nEOF",
+        "tar -cf a.tar ~/.claude",
+        "tar --exclude-from=~/.ssh/id_rsa -cf a.tar .",
+        "x" * (64 * 1024 + 1),
+    ):
+        assert policy.decide("Bash", {"command": command}).action == "deny", command[:80]
+    # Commands that still need a prompt keep the short limit, so they can be reviewed.
+    long_prompt = f"cat > CLAUDE.md <<'EOF'\n{body}\nEOF"
+    assert policy.decide("Bash", {"command": long_prompt}).action == "deny"
+    assert policy.decide("Bash", {"command": "echo hi >> CLAUDE.md"}).action == "ask"
+    policy.mode = "ask"
+    assert policy.decide("Bash", {"command": script}).action == "deny"
