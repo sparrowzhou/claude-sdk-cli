@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import stat
 import sys
 from uuid import UUID
 
@@ -56,6 +57,13 @@ SUBCOMMAND_TOOLS = frozenset({
     "git", "npm", "pnpm", "yarn", "npx", "bun", "uv", "uvx", "pip", "pip3", "poetry", "cargo",
     "go", "docker", "podman", "kubectl", "make", "gh",
 })
+# Bash commands are shown in full when they need approval, so prompts keep the short limit.
+# In full mode a sandboxed command runs without a prompt; long heredocs are ordinary there.
+PROMPT_COMMAND_LIMIT = 1800
+SANDBOXED_COMMAND_LIMIT = 64 * 1024
+# Options whose value is a pattern to skip, not a file the command opens.
+EXCLUDE_OPTIONS = ("--exclude=", "--exclude-dir=")
+HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|(\\?)([A-Za-z_][\w.-]*))")
 OPERATORS = frozenset(";&|<>()")
 SEPARATORS = frozenset({";", "&&", "||", "|", "|&"})
 REDIRECTS = frozenset({"<", ">", ">>", ">|", "<>", "&>", "&>>", ">&", "<&", "<<<"})
@@ -122,6 +130,93 @@ def bash_programs(command):
     return programs
 
 
+def sandbox_temp_alias():
+    """The per-user directory the engine points $TMPDIR at for sandboxed Bash.
+
+    Claude Code appends claude-<uid> to CLAUDE_CODE_TMPDIR, which defaults to /tmp on macOS
+    and to the process temp directory elsewhere. The client strips CLAUDE_CODE_TMPDIR from
+    the engine's environment, so the default always applies.
+    """
+    base = "/tmp" if sys.platform == "darwin" else (os.environ.get("TMPDIR") or "/tmp")
+    return Path(os.path.normpath(base)) / f"claude-{os.getuid()}"
+
+
+def heredoc_split(command):
+    """Return (shell text, data bodies) for a command.
+
+    A data body is the text of a heredoc with a quoted delimiter on a line that runs no
+    shell, so the shell neither expands nor runs it. The scan follows quotes and comments
+    across lines; anything it cannot follow keeps the whole command as shell text.
+    """
+    if "$'" in command or '$"' in command:
+        return command, []
+    shell, data, pending = [], [], []
+    quote, index, size = None, 0, len(command)
+    while index < size:
+        char = command[index]
+        if quote == "'":
+            quote = None if char == "'" else quote
+        elif quote == '"':
+            if char == "\\":
+                shell.append(command[index:index + 2])
+                index += 2
+                continue
+            quote = None if char == '"' else quote
+        elif char == "\\":
+            shell.append(command[index:index + 2])
+            index += 2
+            continue
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and (index == 0 or command[index - 1] in " \t\n;&|()"):
+            end = command.find("\n", index)
+            end = size if end < 0 else end
+            shell.append(command[index:end])
+            index = end
+            continue
+        elif char == "<":
+            match = HEREDOC.match(command, index)
+            if match and (index == 0 or command[index - 1] != "<"):
+                pending.append(match)
+                shell.append(match.group(0))
+                index = match.end()
+                continue
+        elif char == "\n" and pending:
+            text = "".join(shell)
+            line = text[text.rfind("\n") + 1:]
+            runs_shell = any(Path(word).name in SHELL_WRAPPERS
+                             for word in re.split(r"[\s;&|()<>]+", line) if word)
+            shell.append(char)
+            index += 1
+            for match in pending:
+                strip = match.group(1)
+                delimiter = match.group(2) or match.group(3) or match.group(5)
+                quoted = bool(match.group(2) or match.group(3) or match.group(4))
+                body = []
+                while True:
+                    if index >= size:
+                        return command, []
+                    end = command.find("\n", index)
+                    end = size if end < 0 else end
+                    current = command[index:end]
+                    index = end + 1
+                    if (current.lstrip("\t") if strip else current) == delimiter:
+                        break
+                    body.append(current)
+                if quoted and not runs_shell:
+                    data.extend(body)
+                else:
+                    shell.append("\n".join(body) + "\n")
+                shell.append(current + "\n")
+            pending = []
+            continue
+        shell.append(char)
+        index += 1
+    if quote or pending:
+        return command, []
+    return "".join(shell), data
+
+
 def approval_file(data, identifier):
     return data / "approvals" / f"{UUID(identifier)}.json"
 
@@ -145,6 +240,7 @@ class Permissions:
         self.sandboxed_bash = False
         self.skills = set()
         self.servers = set()
+        self.temp_alias = sandbox_temp_alias()
         self.protected = tuple(p.resolve() for p in (
             paths.config, paths.data, paths.state, Path.home() / ".claude",
             Path.home() / ".config/gcloud", Path.home() / ".local/share/keyrings",
@@ -175,6 +271,8 @@ class Permissions:
             words = re.split(r"[\s;()<>|&`'\"]+", command)
         home = str(Path.home())
         for word in words:
+            if word.startswith(EXCLUDE_OPTIONS):
+                continue
             for part in word.split("="):
                 if not part:
                     continue
@@ -189,6 +287,24 @@ class Permissions:
                     yield Path(os.path.normpath(path)), path.resolve()
                 except (OSError, RuntimeError, ValueError):
                     yield None
+
+    def sandbox_temp(self):
+        """Return (alias, real path) of the sandbox temp directory, or None.
+
+        Only a directory this user owns, that no one else can write to and that is not
+        itself a symlink, counts. It is checked on each call because the engine creates it.
+        """
+        if not self.sandboxed_bash:
+            return None
+        try:
+            info = self.temp_alias.lstat()
+            real = self.temp_alias.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return None
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o022 or real.name != self.temp_alias.name):
+            return None
+        return self.temp_alias, real
 
     def bash_protected(self, command):
         for paths in self.bash_paths(command):
@@ -232,8 +348,9 @@ class Permissions:
         if scope is None:
             return False
         for key in scope.keys:
-            if key[0] == "read":
-                if not any(kind == "read" and Path(key[1]).is_relative_to(Path(path))
+            if key[0] in ("read", "edit"):
+                # A directory approval covers everything under it.
+                if not any(kind == key[0] and Path(key[1]).is_relative_to(Path(path))
                            for kind, path, *_ in self.approved):
                     return False
             elif key not in self.approved:
@@ -272,16 +389,23 @@ class Permissions:
             return Decision("deny", "Only file tools are available without subprocess isolation.")
         if name == "Bash":
             command = fields.get("command", "")
-            if (not isinstance(command, str) or not command or len(command) > 1800
-                    or PRIVILEGED.search(command)
+            unattended = self.mode == "full" and self.sandboxed_bash
+            limit = SANDBOXED_COMMAND_LIMIT if unattended else PROMPT_COMMAND_LIMIT
+            if not isinstance(command, str) or not command or len(command) > limit:
+                return Decision("deny", f"Blocked: Bash commands are limited to {limit} characters. "
+                                        "Write long scripts to a file first.")
+            if (PRIVILEGED.search(heredoc_split(command)[0])
                     or fields.get("dangerouslyDisableSandbox")
                     or fields.get("run_in_background")
                     or self.bash_protected(command)
                     or re.search(r"\b(?:ANTHROPIC_API_KEY|CLAUDE_SDK_API_KEY)\b", command)):
                 return Decision("deny", "Blocked: high-risk command, background execution, sensitive path, or sandbox bypass.")
-            if self.mode == "full" and self.sandboxed_bash and not any(
-                    paths[0].name == "CLAUDE.md" for paths in self.bash_paths(command)):
+            touches_prompt = any(paths[0].name == "CLAUDE.md" for paths in self.bash_paths(command))
+            if unattended and not touches_prompt:
                 return Decision("allow", "Sandboxed Bash in full mode.")
+            if len(command) > PROMPT_COMMAND_LIMIT:
+                return Decision("deny", f"Blocked: Bash commands that need approval are limited to "
+                                        f"{PROMPT_COMMAND_LIMIT} characters so they can be reviewed.")
             return self.ask("Running a Bash command requires approval.", self.bash_scope(command))
         if name == "Skill":
             skill = fields.get("skill")
@@ -321,14 +445,47 @@ class Permissions:
             return Decision("deny", "Could not resolve the path safely.")
         if self.sensitive(path) or self.sensitive(original):
             return Decision("deny", "Access to credentials and protected files is blocked.")
+        outside = not path.is_relative_to(self.root)
+        temp = self.sandbox_temp() if outside else None
+        in_temp = temp is not None and path.is_relative_to(temp[1])
         if name in EDIT_TOOLS:
-            if original != path:
+            # The sandbox temp directory may be reached through a symlinked parent such
+            # as /tmp -> /private/tmp on macOS; nothing below the directory may be a link.
+            alias_of_path = in_temp and original == temp[0] / path.relative_to(temp[1])
+            if original != path and not alias_of_path:
                 return Decision("deny", "Write paths must be canonical and free of symlinks.")
             if any(path.is_relative_to(base) for base in self.system_write_roots):
                 return Decision("deny", "Writes to system directories are blocked.")
-        if not path.is_relative_to(self.root):
+        if outside:
             if self.mode == "read":
                 return Decision("deny", "Read-only mode restricts access to this project.")
+            if name not in ("Glob", "Grep") and path.exists() and not path.is_file():
+                return Decision("deny", "This tool accepts regular files only.")
+            # Sandboxed Bash, which full mode runs without asking, can already read these
+            # paths and write the sandbox temp directory. File tools get the same reach.
+            unattended = self.mode == "full" and self.sandboxed_bash
+            if in_temp:
+                if name in EDIT_TOOLS:
+                    if path == temp[1]:
+                        return Decision("deny", "This tool accepts regular files only.")
+                    try:
+                        if path.lstat().st_nlink > 1:
+                            return Decision("deny", "Files with several hard links are blocked.")
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        return Decision("deny", "Could not resolve the path safely.")
+                if unattended:
+                    return Decision("allow", "Sandbox temp directory in full mode.")
+                kind, what = (("read", "reading files under") if name in READ_TOOLS
+                              else ("edit", "edits to files under"))
+                scope = Scope(((kind, str(temp[1])),),
+                              f"Always allow {what} {temp[0]} in this session")
+                return self.ask("Access outside the project requires approval.", scope)
+            if unattended and name in READ_TOOLS and not (
+                    name in ("Glob", "Grep")
+                    and any(p.is_relative_to(path) for p in self.protected)):
+                return Decision("allow", "Sandboxed Bash can already read this in full mode.")
             if name in READ_TOOLS:
                 what = f"reading files under {path}" if path.is_dir() else f"reading {path}"
                 scope = Scope((("read", str(path)),), f"Always allow {what} in this session")
