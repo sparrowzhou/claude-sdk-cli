@@ -2,7 +2,7 @@
 
 # claude-sdk-cli
 
-<p>A lightweight Linux CLI for the Claude Agent SDK with streaming chat, named sessions, tool approvals, and local usage tracking.</p>
+<p>A lightweight Linux and macOS CLI for the Claude Agent SDK with streaming chat, named sessions, tool approvals, and local usage tracking.</p>
 
 <img src="https://img.shields.io/badge/TOML-9C4121.svg?style=default&logo=TOML&logoColor=white" alt="TOML">
 <img src="https://img.shields.io/badge/Rich-FAE742.svg?style=default&logo=Rich&logoColor=black" alt="Rich">
@@ -18,7 +18,7 @@
 - [Features](#features)
 - [Getting Started](#getting-started)
   - [Installation](#installation)
-  - [Linux compatibility](#compatibility)
+  - [Compatibility](#compatibility)
   - [First session](#first-session)
   - [API key](#api-key)
 - [Command reference](#keyboard-and-command-reference)
@@ -31,7 +31,7 @@
 
 ## Overview
 
-Run Claude from a regular Linux terminal, SSH session, or tmux pane. The client uses an Anthropic API key and the official Agent SDK. Eligible monthly Claude API credits can cover these requests once linked to the Claude Console organization that issued the key. [Claude Platform credit policy](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)
+Run Claude from a regular Linux or macOS terminal, SSH session, or tmux pane. The client uses an Anthropic API key and the official Agent SDK. Eligible monthly Claude API credits can cover these requests once linked to the Claude Console organization that issued the key. [Claude Platform credit policy](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)
 
 ## Features
 
@@ -50,14 +50,14 @@ Run this as your regular user. No clone or manual build is needed:
 curl -fsSL https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.sh | sh
 ```
 
-The installer installs missing Linux prerequisites through the system package manager using sudo, downloads the source from GitHub, then installs uv, Python 3.12 if needed, and the client for the current user. Run the same command again to upgrade. The installer prints the executable's full path when needed and leaves shell startup files alone.
+On Linux, the installer installs missing prerequisites through the system package manager using sudo. On macOS it needs no extra packages and never uses sudo. It then downloads the source from GitHub, then installs uv, Python 3.12 if needed, and the client for the current user. Run the same command again to upgrade. The installer prints the executable's full path when needed and leaves shell startup files alone.
 
 Pass options after `sh -s --`:
 
 ```sh
 # Install a specific branch, tag, or commit instead of main
 curl -fsSL https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.sh | sh -s -- --ref <branch|tag|commit>
-# Skip OS packages when an administrator already provides them
+# Linux: skip OS packages when an administrator already provides them
 curl -fsSL https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.sh | sh -s -- --skip-system
 ```
 
@@ -66,6 +66,8 @@ curl -fsSL https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/ins
 You can also install from a clone or an extracted ZIP of this repository. Running `./install.sh` there installs that local copy instead of downloading one; add `--ref` to download a different version.
 
 ### Compatibility
+
+#### Linux
 
 | Linux family | Package manager |
 |---|---|
@@ -76,6 +78,10 @@ You can also install from a clone or an extracted ZIP of this repository. Runnin
 | Void Linux (glibc edition) | xbps |
 
 The bundled SDK requires x86-64 or ARM64 with glibc. Alpine and other musl-based systems need a glibc-based environment. Package availability depends on enabled repositories, especially on older enterprise distributions. The installer needs access to package repositories, GitHub, and PyPI. Use `claude-sdk-cli --doctor` to check whether the kernel allows the namespaces needed for Bash, Skills, and MCP. On Ubuntu, systems that restrict unprivileged user namespaces may require a dedicated AppArmor profile for bubblewrap. [Anthropic sandbox setup](https://code.claude.com/docs/en/sandboxing#add-an-apparmor-profile-for-bubblewrap)
+
+#### macOS
+
+macOS 11 or later on Apple silicon or Intel. The installer uses the system's curl, tar, and Bash, and needs access to GitHub and PyPI. Bash, Skills, and MCP use the Seatbelt sandbox built into macOS (`/usr/bin/sandbox-exec`), the same mechanism Claude Code uses there, so there is nothing else to install. Git is only needed for `/commit` and `/rollback`; install it with `xcode-select --install` or Homebrew. Run the installer from a native Terminal on Apple silicon: a shell running under Rosetta installs the Intel build. Seatbelt sandboxes cannot be nested, so if you start the client inside another sandbox, `--doctor` reports isolation as unavailable and Bash, Skills, and MCP stay disabled.
 
 ### First session
 
@@ -153,7 +159,7 @@ persist_usage = true
 
 ## Keyboard and command reference
 
-Enter submits a prompt. Alt+Enter or Ctrl+J adds a line. Use the arrow keys to edit text or browse history. Tab fills in a unique match and prints the completed command with its description. When several candidates match, Tab prints one per line with a description and returns you to the same input. Press `?` on an empty line to list all commands, or after a slash command or prefix for contextual help. The full-width question mark works too. The question-mark shortcut leaves the input intact. Ctrl+C clears input or interrupts a running turn. At an empty prompt, Ctrl+C or Ctrl+D exits.
+Enter submits a prompt. Alt+Enter or Ctrl+J adds a line. On macOS, Alt+Enter needs the terminal's "Use Option as Meta key" setting; Ctrl+J always works. Use the arrow keys to edit text or browse history. Tab fills in a unique match and prints the completed command with its description. When several candidates match, Tab prints one per line with a description and returns you to the same input. Press `?` on an empty line to list all commands, or after a slash command or prefix for contextual help. The full-width question mark works too. The question-mark shortcut leaves the input intact. Ctrl+C clears input or interrupts a running turn. At an empty prompt, Ctrl+C or Ctrl+D exits.
 
 The terminal supports Unicode input and multiline paste. Rich renders streaming Markdown and keeps completed output in the normal terminal scrollback. Set `NO_COLOR` or pass `--no-color` to disable color. Piped input is processed line by line and tools that require interactive approval are denied.
 
@@ -217,7 +223,7 @@ To undo a commit, use `/rollback HEAD` or supply its hash. The client shows the 
 - `full` automatically approves ordinary project edits, sandboxed Bash commands passing the policy checks, enabled project skills, and calls to trusted MCP servers. Trusted servers may modify external data. Protected file rules and isolation requirements still apply. Select it for this run with `/permissions full`.
 - `edit` allows validated project edits. Changes to project tool settings, access outside the project, and Bash still require approval.
 
-PreToolUse checks apply even when the SDK would automatically approve an operation. The checks restrict sensitive paths, symlink writes, high-risk commands, background commands, and sandbox bypasses. Same-user programs can still have access to private data. When subprocess isolation is available, the SDK scrubs credentials from Bash, hooks, and stdio MCP subprocesses. The Linux Bash sandbox also limits network and filesystem access. Set `sandbox = "required"` to require the sandbox at startup. With `auto`, the client keeps chat and file tools available when isolation is unavailable and disables Bash, skills, and MCP. On Ubuntu, enabling isolation may require an administrator to install `bubblewrap` and `socat` and configure a dedicated AppArmor profile for `/usr/bin/bwrap`. [Ubuntu sandbox setup](https://code.claude.com/docs/en/sandboxing#add-an-apparmor-profile-for-bubblewrap) · [SDK permissions](https://code.claude.com/docs/en/agent-sdk/permissions)
+PreToolUse checks apply even when the SDK would automatically approve an operation. The checks restrict sensitive paths, symlink writes, high-risk commands, background commands, and sandbox bypasses. Same-user programs can still have access to private data. When subprocess isolation is available, the SDK scrubs credentials from Bash, hooks, and stdio MCP subprocesses. The Bash sandbox (bubblewrap on Linux, Seatbelt on macOS) also limits network and filesystem access: no network, and no access to the client's own config and data, `~/.claude`, or common credential stores such as `~/.ssh`, `~/.aws`, and `~/.config/gh` (plus `~/Library/Keychains` on macOS). Set `sandbox = "required"` to require the sandbox at startup. With `auto`, the client keeps chat and file tools available when isolation is unavailable and disables Bash, skills, and MCP. On macOS the sandbox works out of the box. Its limits differ slightly from Linux. On Linux the client also denies `/proc`, `/sys`, and `/dev` and Bash runs in its own PID namespace. macOS has no `/proc` or `/sys`, so instead the SDK's Seatbelt profile limits device access and keeps sandboxed commands from inspecting processes outside the sandbox. Seatbelt still lets commands talk to the macOS keychain service, so the client can't rule out access to keychain items that macOS releases without a prompt. On Ubuntu, enabling isolation may require an administrator to install `bubblewrap` and `socat` and configure a dedicated AppArmor profile for `/usr/bin/bwrap`. [Ubuntu sandbox setup](https://code.claude.com/docs/en/sandboxing#add-an-apparmor-profile-for-bubblewrap) · [SDK permissions](https://code.claude.com/docs/en/agent-sdk/permissions)
 
 ## Project instructions, skills, and MCP
 
@@ -274,6 +280,8 @@ Eligible Claude Max, Ultra, and Team plans include monthly API credits. Anthropi
 - If text is garbled, run `claude-sdk-cli --doctor` and `locale charmap`. Use UTF-8 in your terminal, SSH session, and tmux, and choose a font with the glyphs you need.
 - For a 401, check whether the API key is complete, revoked, or expired. For a 403, check the organization, workspace, role, and model. [Claude API errors](https://platform.claude.com/docs/en/api/errors)
 - If the SDK reports a bubblewrap error, restart the updated client and use `claude-sdk-cli --doctor` to check isolation support.
+- On macOS, if `--doctor` reports isolation as unavailable, check that `/usr/bin/sandbox-exec` exists and that the client isn't running inside another sandbox, such as an app's built-in terminal that sandboxes its children.
+- On macOS, the client uses the same XDG paths as on Linux (`~/.config/claude-sdk`, `~/.local/share/claude-sdk`, `~/.local/state/claude-sdk`), not `~/Library`.
 - If a key file has the wrong permissions, check its owner and set its mode with `chmod 600 ~/.config/claude-sdk/api_key`.
 - Run `uv tool uninstall claude-sdk-cli` to uninstall. To remove saved state, exit all client instances first, then remove the corresponding XDG directories listed above. The data directory includes session history.
 
@@ -311,7 +319,7 @@ uv run --locked claude-sdk-cli
 
 The development group adds pytest 9.2.0. Hatchling builds the distribution. Use `uv tree --locked --no-dev` for the runtime dependency tree or `uv tree --locked` to include the test dependencies.
 
-Run `uv run --locked pytest -q` for the default suite. It includes Chinese input, editing and multiline paste through a Linux pseudo-terminal, plus session handling, tool permissions, Git commands and usage accounting.
+Run `uv run --locked pytest -q` for the default suite. It runs on Linux and macOS and includes Chinese input, editing and multiline paste through a pseudo-terminal, plus session handling, tool permissions, Git commands and usage accounting.
 
 On Linux with working bubblewrap, run the bundled Claude engine check with outbound networking disabled. The test uses a temporary project and a dummy key to check Skill discovery and local MCP startup.
 
@@ -322,6 +330,12 @@ On Linux with working bubblewrap, run the bundled Claude engine check with outbo
   bwrap --unshare-net --dev-bind / / --tmpfs "$test_root" --setenv SDK_CLI_OFFLINE_ENGINES 1 \
     -- .venv/bin/python -m pytest --basetemp="$test_root/work" -q
 )
+```
+
+On macOS there is no unprivileged way to take the network away from a whole process tree without wrapping it in Seatbelt, and Seatbelt can't be nested, so the engine's own Bash sandbox would then be unavailable. Run the same check without network isolation instead. It uses a dummy API key, so no model request can succeed or be billed.
+
+```sh
+SDK_CLI_OFFLINE_ENGINES=1 uv run --locked pytest tests/test_installed_claude.py -q
 ```
 
 ## Acknowledgments
