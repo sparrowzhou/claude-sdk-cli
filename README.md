@@ -52,7 +52,9 @@ Run this as your regular user. No clone or manual build is needed:
 curl -fsSL https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.sh | sh
 ```
 
-On Linux, the installer installs missing prerequisites through the system package manager using sudo. On macOS it needs no extra packages and never uses sudo. It then downloads the source from GitHub, then installs uv, Python 3.12 if needed, and the client for the current user. Run the same command again to upgrade. The installer prints the executable's full path when needed and leaves shell startup files alone.
+On Linux, the installer installs missing prerequisites through the system package manager using sudo. On macOS it needs no extra packages and never uses sudo. It then downloads the source from GitHub, then installs uv, Python 3.12 if needed, and the client for the current user. Run the same command again to upgrade.
+
+The client goes into `~/.local/bin` (or `$XDG_BIN_HOME`). At the end, the installer checks whether the shell you ran it from finds `claude-sdk-cli` there. If it doesn't, the installer says so and prints the `export PATH=...` line for the current terminal and the startup file your shell reads: `~/.bash_profile` (or `~/.bash_login` or `~/.profile`, whichever Bash reads at login) and `~/.bashrc` for Bash, `~/.zshrc` for zsh, which is the macOS default, `~/.config/fish/conf.d/claude-sdk-cli.fish` for fish, and `~/.profile` otherwise. By default it leaves those files alone; add `--update-path` to have it add the line once. Terminals and tmux sessions that are already open keep their old PATH, so run the `export` line there or open a new one.
 
 Pass options after `sh -s --`:
 
@@ -61,6 +63,8 @@ Pass options after `sh -s --`:
 curl -fsSL https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.sh | sh -s -- --ref <branch|tag|commit>
 # Linux: skip OS packages when an administrator already provides them
 curl -fsSL https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.sh | sh -s -- --skip-system
+# Add ~/.local/bin to PATH in your shell's startup file if your shell can't find the command
+curl -fsSL https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.sh | sh -s -- --update-path
 ```
 
 `CLAUDE_SDK_CLI_REF=<ref>` works the same as `--ref`. Each [GitHub Release](https://github.com/sparrowzhou/claude-sdk-cli/releases) is named after its tag, such as `v0.3.3`, so `--ref v0.3.3` installs exactly that release. To read the script before running it, download it with `curl -fsSLO https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.sh`, then run `sh install.sh`.
@@ -313,7 +317,8 @@ Eligible Claude Max, Ultra, and Team plans include monthly API credits. Anthropi
 
 ## Troubleshoot and uninstall
 
-- Run `claude-sdk-cli --doctor` for a local check of Python, SDK, key configuration, terminal encoding, file permissions, and subprocess isolation. The check makes no model request.
+- Run `claude-sdk-cli --doctor` for a local check of Python, SDK, whether `claude-sdk-cli` on PATH is this copy, key configuration, terminal encoding, file permissions, and subprocess isolation. The check makes no model request.
+- If the install finished but `claude-sdk-cli` says `command not found`, `~/.local/bin` isn't on your PATH. This happens, for example, on Ubuntu servers with a `~/.bash_profile`, because Bash then skips the `~/.profile` that would add it. Run `export PATH="$HOME/.local/bin:$PATH"` in that terminal, and rerun the install command with `--update-path` (or add that line to your startup file yourself) so new terminals find it. `--update` reports the same problem.
 - If text is garbled, run `claude-sdk-cli --doctor` and `locale charmap`. Use UTF-8 in your terminal, SSH session, and tmux, and choose a font with the glyphs you need.
 - For a 401, check whether the API key is complete, revoked, or expired. For a 403, check the organization, workspace, role, and model. [Claude API errors](https://platform.claude.com/docs/en/api/errors)
 - If the SDK reports a bubblewrap error, restart the updated client and use `claude-sdk-cli --doctor` to check isolation support.

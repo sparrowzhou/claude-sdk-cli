@@ -83,8 +83,27 @@ jobs:
       # Same path as `curl ... | sh -s -- --ref REF`: the script is read from a
       # pipe and downloads that commit's source archive from GitHub. No uv is
       # preinstalled here, so the installer also fetches uv the way users get it.
+      # It starts like an SSH login to a server with a ~/.bash_profile: Bash then
+      # skips ~/.profile, so ~/.local/bin is not on PATH and the installer must say so.
       - name: Install from a pipe at this commit
-        run: sh -s -- --ref "$REF" < install.sh
+        shell: bash
+        run: |
+          touch ~/.bash_profile
+          PATH=$(printf '%s\n' "$PATH" | tr ':' '\n' | grep -vxF "$HOME/.local/bin" | paste -sd: -)
+          SHELL=/bin/bash sh -s -- --ref "$REF" < install.sh 2>&1 | tee install.log
+          grep -qF 'which is not on your PATH' install.log
+          grep -qF 'export PATH="$HOME/.local/bin:$PATH"' install.log
+          grep -qF 'add that line to ~/.bash_profile and ~/.bashrc' install.log
+          grep -qF 'Command on PATH: not found' install.log
+
+      - name: Fix PATH for new logins with --update-path
+        shell: bash
+        run: |
+          PATH=$(printf '%s\n' "$PATH" | tr ':' '\n' | grep -vxF "$HOME/.local/bin" | paste -sd: -)
+          SHELL=/bin/bash sh -s -- --ref "$REF" --update-path < install.sh 2>&1 | tee update.log
+          grep -qF 'Added it to PATH in ~/.bash_profile.' update.log
+          found=$(env -i HOME="$HOME" PATH=/usr/bin:/bin bash -l -c 'command -v claude-sdk-cli')
+          test "$found" = "$HOME/.local/bin/claude-sdk-cli"
 
       - name: Check the installed client
         run: |
