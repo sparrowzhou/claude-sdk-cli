@@ -61,7 +61,7 @@ curl -fsSL https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/ins
 curl -fsSL https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.sh | sh -s -- --skip-system
 ```
 
-`CLAUDE_SDK_CLI_REF=<ref>` works the same as `--ref`. To read the script before running it, download it with `curl -fsSLO https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.sh`, then run `sh install.sh`.
+`CLAUDE_SDK_CLI_REF=<ref>` works the same as `--ref`. Each [GitHub Release](https://github.com/sparrowzhou/claude-sdk-cli/releases) is named after its tag, such as `v0.3.3`, so `--ref v0.3.3` installs exactly that release. To read the script before running it, download it with `curl -fsSLO https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.sh`, then run `sh install.sh`.
 
 You can also install from a clone or an extracted ZIP of this repository. Running `./install.sh` there installs that local copy instead of downloading one; add `--ref` to download a different version.
 
@@ -281,6 +281,9 @@ Eligible Claude Max, Ultra, and Team plans include monthly API credits. Anthropi
 
 ```text
 └── claude-sdk-cli/
+    ├── .github
+    │   └── workflows
+    │       └── release.yml
     ├── README.md
     ├── install.sh
     ├── packaging
@@ -323,6 +326,20 @@ On Linux with working bubblewrap, run the bundled Claude engine check with outbo
     -- .venv/bin/python -m pytest --basetemp="$test_root/work" -q
 )
 ```
+
+### Cutting a release
+
+Pushing a tag of the form `vX.Y.Z` runs `.github/workflows/release.yml`. The workflow checks that the tag matches `version` in `pyproject.toml`, builds the wheel and sdist, and publishes a GitHub Release titled with the tag. The release notes start with the one-line install command for that tag, followed by notes GitHub generates from the merged pull requests and commits since the previous tag.
+
+1. Set `version` in `pyproject.toml`, run `uv lock` so `uv.lock` records it, and commit both to `main`.
+2. Tag that commit and push the tag:
+
+   ```sh
+   git tag -a v0.4.1 -m "v0.4.1"
+   git push origin v0.4.1
+   ```
+
+If the tag and `pyproject.toml` disagree, the workflow fails and publishes nothing. Delete the tag, fix the version, and tag again. To publish a Release for a tag that already exists, open the Release workflow on the Actions tab, choose **Run workflow**, and enter the tag.
 
 ## Acknowledgments
 
