@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import sys
 from uuid import UUID
 
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
@@ -16,6 +17,11 @@ EDIT_TOOLS = ("Write", "Edit", "NotebookEdit")
 SYSTEM_WRITE_ROOTS = tuple(Path(path) for path in (
     "/etc", "/usr", "/boot", "/lib", "/lib64", "/bin", "/sbin", "/root", "/run", "/var/lib",
 ))
+# macOS system locations. /opt/homebrew is user-writable, so writes there would change
+# the tools every later command runs; /usr above already covers /usr/local.
+MACOS_SYSTEM_WRITE_ROOTS = tuple(Path(path) for path in (
+    "/System", "/Library", "/Applications", "/private/etc", "/private/var/db", "/opt/homebrew",
+))
 SECRET_NAMES = (
     ".env*", "*.pem", "*.key", "api_key", "credentials.json", ".credentials.json",
     ".claude.json", ".netrc", ".npmrc", ".git-credentials", ".pypirc", "id_rsa*", "id_ed25519*",
@@ -26,6 +32,8 @@ HOME_CREDENTIALS = (
     ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gh",
     ".netrc", ".git-credentials", ".npmrc", ".pypirc",
 )
+# macOS keeps login keychains here instead of ~/.local/share/keyrings.
+MACOS_HOME_CREDENTIALS = ("Library/Keychains",)
 SAFE_DEVICES = tuple(Path(path) for path in ("/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"))
 PRIVILEGED = re.compile(
     r"(?:^|[\s;/|&(`])(?:sudo|doas|su|pkexec|mount|umount|mkfs[\w.]*|"
@@ -128,6 +136,7 @@ class Permissions:
         self.root = root
         self.mode = mode
         self.subprocess_isolated = subprocess_isolated
+        self.macos = sys.platform == "darwin"
         self.approval = approval
         self.show_tool = show_tool
         self.approved = set()
@@ -141,7 +150,9 @@ class Permissions:
             Path.home() / ".config/gcloud", Path.home() / ".local/share/keyrings",
             Path("/proc"), Path("/sys"), Path("/dev"),
             *(Path.home() / name for name in HOME_CREDENTIALS),
+            *(Path.home() / name for name in (MACOS_HOME_CREDENTIALS if self.macos else ())),
         ))
+        self.system_write_roots = SYSTEM_WRITE_ROOTS + (MACOS_SYSTEM_WRITE_ROOTS if self.macos else ())
 
     def sensitive(self, path):
         return (
@@ -313,7 +324,7 @@ class Permissions:
         if name in EDIT_TOOLS:
             if original != path:
                 return Decision("deny", "Write paths must be canonical and free of symlinks.")
-            if any(path.is_relative_to(base) for base in SYSTEM_WRITE_ROOTS):
+            if any(path.is_relative_to(base) for base in self.system_write_roots):
                 return Decision("deny", "Writes to system directories are blocked.")
         if not path.is_relative_to(self.root):
             if self.mode == "read":
