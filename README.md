@@ -21,6 +21,7 @@
   - [Compatibility](#compatibility)
   - [First session](#first-session)
   - [API key](#api-key)
+  - [Update and uninstall](#update-and-uninstall)
 - [Command reference](#keyboard-and-command-reference)
 - [Skills and MCP](#project-instructions-skills-and-mcp)
 - [Usage dashboard](#usage-dashboard)
@@ -129,6 +130,21 @@ Create an API key in the Claude Console organization linked to your subscription
 | `~/.local/state/claude-sdk/logs/` | Private diagnostics directory |
 
 Private directories use mode `700` and private files use `600`. The SDK receives the API key, the official Anthropic API endpoint, and its own `CLAUDE_CONFIG_DIR`. The client removes inherited OAuth tokens, provider credentials, proxies, and other conflicting variables. The SDK uses `setting_sources=[]` to isolate the standard Claude Code user settings. System-managed policies still apply. `--doctor` checks configuration locally. Use the Claude Console to check key validity, organization, and credit usage. [SDK Python reference](https://code.claude.com/docs/en/agent-sdk/python) · [Settings scopes](https://code.claude.com/docs/en/settings)
+
+### Update and uninstall
+
+```sh
+# Upgrade to the latest main
+claude-sdk-cli --update
+# Install a specific branch, tag, or commit instead
+claude-sdk-cli --update --ref <branch|tag|commit>
+# Remove the client, then choose whether to delete your saved data
+claude-sdk-cli --uninstall
+```
+
+`--update` downloads `install.sh` from main and runs it with `--ref`, so it does exactly what the curl install command does, including installing missing OS packages with sudo on Linux. Both commands work on the copy the installer put in place and refuse to touch a development checkout or a copy installed another way.
+
+`--uninstall` asks before it removes the client. It then lists the XDG directories above and asks separately whether to delete them, which removes your settings, saved API key file, sessions, input history, and usage records. Answer no to keep them for a later reinstall. Add `--purge` to delete them as part of the first confirmation. In scripts, `--yes` skips the questions and keeps your data unless `--purge` is also given. uv and the Python it installed stay in place for other tools.
 
 ## Configuration
 
@@ -283,7 +299,7 @@ Eligible Claude Max, Ultra, and Team plans include monthly API credits. Anthropi
 - On macOS, if `--doctor` reports isolation as unavailable, check that `/usr/bin/sandbox-exec` exists and that the client isn't running inside another sandbox, such as an app's built-in terminal that sandboxes its children.
 - On macOS, the client uses the same XDG paths as on Linux (`~/.config/claude-sdk`, `~/.local/share/claude-sdk`, `~/.local/state/claude-sdk`), not `~/Library`.
 - If a key file has the wrong permissions, check its owner and set its mode with `chmod 600 ~/.config/claude-sdk/api_key`.
-- Run `uv tool uninstall claude-sdk-cli` to uninstall. To remove saved state, exit all client instances first, then remove the corresponding XDG directories listed above. The data directory includes session history.
+- Run `claude-sdk-cli --uninstall` to uninstall. Exit all other client instances first. It asks before deleting saved state, which includes session history. If the command itself no longer starts, run `uv tool uninstall claude-sdk-cli` and remove the XDG directories listed above yourself.
 
 ## Project Structure
 
