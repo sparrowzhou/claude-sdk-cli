@@ -11,6 +11,9 @@ import time
 
 from conftest import DUMMY_KEY
 
+# macOS has no C.UTF-8 locale.
+UTF8_LOCALE = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+
 PROGRAM = """
 import json
 import sys
@@ -52,7 +55,7 @@ sys.exit(cli.main(['--cwd', sys.argv[1], '--no-color']))
 """
 
 
-def test_linux_pty_paste_cursor_history_alt_enter_and_interrupt(tmp_path):
+def test_pty_paste_cursor_history_alt_enter_and_interrupt(tmp_path):
     config_root = tmp_path / "config"
     config_dir = config_root / "claude-sdk"
     config_dir.mkdir(mode=0o700, parents=True)
@@ -60,7 +63,7 @@ def test_linux_pty_paste_cursor_history_alt_enter_and_interrupt(tmp_path):
     settings.write_text("[ui]\nmarkdown = false\ncolor = false\n")
     settings.chmod(0o600)
     env = {
-        **os.environ, "TERM": "xterm-256color", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+        **os.environ, "TERM": "xterm-256color", "LANG": UTF8_LOCALE, "LC_ALL": UTF8_LOCALE,
         "XDG_CONFIG_HOME": str(config_root), "XDG_DATA_HOME": str(tmp_path / "data"),
         "XDG_STATE_HOME": str(tmp_path / "state"), "CLAUDE_SDK_API_KEY": DUMMY_KEY,
     }

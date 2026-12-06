@@ -1,9 +1,12 @@
 from collections import deque
 import asyncio
 import json
+import os
+from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 from uuid import uuid4
 
 from claude_agent_sdk import (
@@ -22,7 +25,21 @@ from .session import (
 )
 
 
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+# Seatbelt has no /proc or /sys, and denying /dev would also deny /dev/null and /dev/tty
+# to every sandboxed command. The SDK's macOS profile already limits device access.
+MACOS_UNSANDBOXABLE = tuple(Path(path) for path in ("/proc", "/sys", "/dev"))
+
+
+def macos():
+    return sys.platform == "darwin"
+
+
 def sandbox_available():
+    return seatbelt_available() if macos() else bubblewrap_available()
+
+
+def bubblewrap_available():
     bubblewrap = shutil.which("bwrap")
     if not bubblewrap or not shutil.which("socat"):
         return False
@@ -37,6 +54,27 @@ def sandbox_available():
         return False
 
 
+def seatbelt_available():
+    # The SDK sandboxes Bash on macOS with sandbox-exec. Seatbelt profiles cannot be
+    # nested, so the probe also fails when this client already runs inside a sandbox.
+    if not os.access(SANDBOX_EXEC, os.X_OK):
+        return False
+    try:
+        result = subprocess.run(
+            [SANDBOX_EXEC, "-p", "(version 1)(allow default)(deny network*)", "/usr/bin/true"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=False,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def sandbox_requirements():
+    if macos():
+        return "macOS sandbox-exec (Seatbelt), which is unavailable when the client already runs inside another sandbox"
+    return "bubblewrap, socat, and unprivileged user and network namespaces"
+
+
 ERRORS = {
     "authentication_failed": "Anthropic rejected the API key. Check the key in the Claude Console.",
     "permission_error": "The API key lacks access. Check the organization, workspace, role, and model.",
@@ -46,6 +84,11 @@ ERRORS = {
     "server_error": "Anthropic API or network error.",
     "error_max_budget_usd": "Connection budget reached. Use /budget to start a new budget period.",
 }
+
+
+async def user_message(content):
+    """Wrap content blocks (text and images) as one streamed user message."""
+    yield {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}
 
 
 class Agent:
@@ -77,7 +120,7 @@ class Agent:
         self.subprocess_isolated = sandbox_available()
         self.sandbox_supported = config.sandbox != "off" and self.subprocess_isolated
         if config.sandbox == "required" and not self.sandbox_supported:
-            raise ValueError("The sandbox requires bubblewrap, socat, and unprivileged user and network namespaces.")
+            raise ValueError(f"The sandbox requires {sandbox_requirements()}.")
         self.permission = Permissions(
             root, paths, config.permissions, self.approve, render.tool,
             subprocess_isolated=self.subprocess_isolated,
@@ -105,13 +148,15 @@ class Agent:
             denied.extend(("Bash", "Skill"))
         sandbox = None
         if self.sandbox_supported:
+            protected = [path for path in self.permission.protected
+                         if not (macos() and path in MACOS_UNSANDBOXABLE)]
             sandbox = {
                 "enabled": True, "autoAllowBashIfSandboxed": False,
                 "allowUnsandboxedCommands": False, "failIfUnavailable": True,
                 "network": {"allowedDomains": [], "allowAllUnixSockets": False},
                 "filesystem": {
-                    "denyRead": [str(path) for path in self.permission.protected],
-                    "denyWrite": [str(path) for path in self.permission.protected]
+                    "denyRead": [str(path) for path in protected],
+                    "denyWrite": [str(path) for path in protected]
                                  + [str(self.root / name) for name in PROMPT_FILES],
                 },
             }
@@ -459,7 +504,7 @@ class Agent:
                 self.render.line("Interrupted.")
                 return
             submitted = True
-            await self.client.query(prompt)
+            await self.client.query(prompt if isinstance(prompt, str) else user_message(prompt))
             result = None
             compacted = False
             async for message in self.client.receive_response():

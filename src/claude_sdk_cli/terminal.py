@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import sys
 
 from prompt_toolkit import PromptSession
@@ -10,16 +11,61 @@ from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.patch_stdout import patch_stdout
 
+from .attachments import CLIPBOARD, GLOB_CHARS, human_size
 from .commands import CHOICES, FILTER_COMMANDS, FILTERS, HELP, enter_hint, matching_names
 from .config import private_open
+from .permissions import SECRET_DIRS, SECRET_NAMES
 from .session import session_description, session_title
 
 
+MAX_PATH_COMPLETIONS = 100
+
+
+def path_completions(word, root):
+    """Complete an @path word with entries relative to the project, or absolute and ~ paths."""
+    prefix = word[1:]
+    if prefix.startswith(("@", '"', "'")) or any(char in GLOB_CHARS for char in prefix):
+        return
+    if CLIPBOARD.startswith(prefix) and prefix:
+        yield Completion("@" + CLIPBOARD, -len(word), display=CLIPBOARD,
+                         display_meta="Image from the desktop clipboard")
+    name = prefix.rpartition("/")[2]
+    directory = prefix[:len(prefix) - len(name)]
+    try:
+        base = Path(directory).expanduser() if directory else Path()
+        base = base if base.is_absolute() else root / base
+        entries = sorted(os.scandir(base), key=lambda entry: entry.name)
+    except (OSError, RuntimeError, ValueError):
+        return
+    shown = 0
+    for entry in entries:
+        if not entry.name.startswith(name) or (entry.name.startswith(".") and not name.startswith(".")):
+            continue
+        if entry.name in SECRET_DIRS or any(Path(entry.name).match(p) for p in SECRET_NAMES):
+            continue
+        try:
+            folder = entry.is_dir()
+            meta = "directory" if folder else human_size(entry.stat().st_size)
+        except OSError:
+            continue
+        value = directory + entry.name + ("/" if folder else "")
+        text = f'@"{value}"' if any(char.isspace() for char in value) else "@" + value
+        yield Completion(text, -len(word), display=entry.name + ("/" if folder else ""), display_meta=meta)
+        shown += 1
+        if shown >= MAX_PATH_COMPLETIONS:
+            return
+
+
 class Commands(Completer):
-    def __init__(self, sessions):
+    def __init__(self, sessions, root=None):
         self.sessions = sessions
+        self.root = root
 
     def get_completions(self, document, complete_event):
+        word = document.get_word_before_cursor(WORD=True)
+        if self.root is not None and word.startswith("@"):
+            yield from path_completions(word, self.root)
+            return
         if "\n" in document.text or not document.is_cursor_at_the_end:
             return
         text = document.text_before_cursor.lstrip()
@@ -86,7 +132,7 @@ class SafeHistory(FileHistory):
 
 
 class Terminal:
-    def __init__(self, config, path, renderer, sessions):
+    def __init__(self, config, path, renderer, sessions, root=None):
         self.render = renderer
         self.interactive = sys.stdin.isatty() and sys.stdout.isatty()
         self.prompt = None
@@ -94,13 +140,15 @@ class Terminal:
         if not self.interactive:
             return
         keys = KeyBindings()
-        commands = Commands(sessions)
+        commands = Commands(sessions, root)
 
         def show_candidates(event, *, complete):
             buffer = event.current_buffer
             choices = list(commands.get_completions(buffer.document, CompleteEvent(completion_requested=True)))
             if len(choices) == 1 and complete:
                 buffer.apply_completion(choices[0])
+                if choices[0].text.startswith("@"):
+                    return
             rows = [(choice.display_text, choice.display_meta_text) for choice in choices]
             hint = None if complete else enter_hint(buffer.text)
             if hint:
@@ -209,6 +257,17 @@ class Terminal:
             return answer.strip().lower()
         except (KeyboardInterrupt, EOFError):
             return "n"
+
+    async def confirm(self, question, default):
+        """Ask a yes/no question. None means there is no interactive terminal to ask at."""
+        if not self.approval_prompt:
+            return None
+        try:
+            with patch_stdout(raw=True):
+                answer = (await self.approval_prompt.prompt_async(question)).strip().lower()
+        except (KeyboardInterrupt, EOFError):
+            return False
+        return default if not answer else answer in ("y", "yes")
 
     def clear(self):
         if self.prompt is not None:
