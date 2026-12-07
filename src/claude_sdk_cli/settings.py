@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import shlex
 
+from .compat import windows
 from .config import EFFORTS, KEY_SOURCES, POLICIES, SANDBOX_MODES, budget_value, model_name, save_setting
 
 BOOLEAN = {"on": True, "true": True, "yes": True, "off": False, "false": False, "no": False}
@@ -101,7 +102,13 @@ def options(words, section=None):
 
 def split_words(value):
     try:
-        return shlex.split(value or "")
+        lexer = shlex.shlex(value or "", posix=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        if windows():
+            # A backslash separates folders in a Windows path, so it escapes nothing.
+            lexer.escape = ""
+        return list(lexer)
     except ValueError as exc:
         raise ValueError(f"Invalid quoting: {exc}") from None
 
