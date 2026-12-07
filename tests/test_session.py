@@ -19,7 +19,7 @@ from claude_sdk_cli.config import Config
 from claude_sdk_cli.renderer import Renderer
 from claude_sdk_cli.session import local_session, local_sessions, lock_session, session_title
 from claude_sdk_cli.usage import Usage
-from conftest import DUMMY_KEY
+from conftest import DUMMY_KEY, posix_only
 
 
 def transcript(paths, root, identifier, prompt="历史对话"):
@@ -121,7 +121,7 @@ def test_plan_and_compact_use_read_only_mode_and_the_current_session(paths, tmp_
     monkeypatch.setattr(module, "sandbox_available", lambda: True)
     config = Config(permissions="edit")
     agent = module.Agent(config, paths, tmp_path, DUMMY_KEY, "test", "/unused",
-                         Renderer(config, DUMMY_KEY, Console(file=output)), None,
+                         Renderer(config, DUMMY_KEY, Console(file=output, legacy_windows=False)), None,
                          Usage(paths.data / "usage.jsonl", False))
 
     async def run():
@@ -163,7 +163,7 @@ def test_branch_copies_transcript_locally_and_switches_sessions(paths, tmp_path,
     monkeypatch.setattr(module, "ClaudeSDKClient", create)
     config = Config()
     agent = module.Agent(config, paths, tmp_path, DUMMY_KEY, "test", "/unused",
-                         Renderer(config, DUMMY_KEY, Console(file=output)), None,
+                         Renderer(config, DUMMY_KEY, Console(file=output, legacy_windows=False)), None,
                          Usage(paths.data / "usage.jsonl", False))
 
     async def run():
@@ -215,7 +215,7 @@ def test_named_session_title_is_saved_to_the_sdk_transcript(paths, tmp_path, mon
     monkeypatch.setattr(module, "ClaudeSDKClient", create)
     config = Config()
     agent = module.Agent(config, paths, tmp_path, DUMMY_KEY, "test", "/unused",
-                         Renderer(config, DUMMY_KEY, Console(file=output)), SimpleNamespace(),
+                         Renderer(config, DUMMY_KEY, Console(file=output, legacy_windows=False)), SimpleNamespace(),
                          Usage(paths.data / "usage.jsonl", False))
 
     async def run():
@@ -244,7 +244,7 @@ def test_session_number_uses_the_last_list_until_refreshed(paths, tmp_path, monk
     output = StringIO()
     config = Config()
     agent = module.Agent(config, paths, tmp_path, DUMMY_KEY, "test", "/unused",
-                         Renderer(config, DUMMY_KEY, Console(file=output)), SimpleNamespace(),
+                         Renderer(config, DUMMY_KEY, Console(file=output, legacy_windows=False)), SimpleNamespace(),
                          Usage(paths.data / "usage.jsonl", False))
 
     async def run():
@@ -284,7 +284,7 @@ def test_model_effort_resume_interrupt_failures_and_disconnect(paths, tmp_path, 
 
     monkeypatch.setattr(module, "ClaudeSDKClient", create)
     config = Config()
-    render = Renderer(config, DUMMY_KEY, Console(file=output))
+    render = Renderer(config, DUMMY_KEY, Console(file=output, legacy_windows=False))
     terminal = SimpleNamespace()
     usage = Usage(paths.data / "usage.jsonl", True)
     agent = module.Agent(config, paths, tmp_path, DUMMY_KEY, "test", "/unused", render, terminal, usage)
@@ -361,6 +361,7 @@ def test_resume_failure_has_no_fallback(paths, tmp_path, monkeypatch):
         asyncio.run(run())
 
 
+@posix_only
 @pytest.mark.parametrize("isolation_available", [False, True])
 def test_subprocess_tools_require_isolation(paths, tmp_path, monkeypatch, isolation_available):
     monkeypatch.setattr(module, "sandbox_available", lambda: isolation_available)
@@ -433,7 +434,7 @@ def test_prompt_edit_reconnects_on_next_turn_with_current_session(paths, tmp_pat
     config = Config()
     terminal = SimpleNamespace(edit_text=edit_text)
     agent = module.Agent(config, paths, tmp_path, DUMMY_KEY, "test", "/unused",
-                         Renderer(config, DUMMY_KEY, Console(file=output)), terminal,
+                         Renderer(config, DUMMY_KEY, Console(file=output, legacy_windows=False)), terminal,
                          Usage(paths.data / "usage.jsonl", False))
 
     async def run():

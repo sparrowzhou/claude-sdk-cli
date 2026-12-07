@@ -3,6 +3,7 @@ from dataclasses import replace
 from io import StringIO
 import os
 from pathlib import Path
+import sys
 import tomllib
 
 from prompt_toolkit.document import Document
@@ -13,7 +14,7 @@ from claude_sdk_cli import agent as module
 from claude_sdk_cli.auth import AuthError, get_key, read_key
 from claude_sdk_cli.commands import dispatch, enter_hint, parse_command
 from claude_sdk_cli.config import load_config, private_open, save_setting
-from claude_sdk_cli.permissions import Permissions
+from claude_sdk_cli.permissions import Permissions, windows_rule_path
 from claude_sdk_cli.renderer import Renderer
 from claude_sdk_cli.settings import SETTINGS
 from claude_sdk_cli.terminal import Commands, SafeHistory
@@ -70,11 +71,12 @@ def test_save_setting_keeps_comments_and_other_values(paths):
     load_config(paths)
     paths.config_file.write_text("# my notes\n[ui]\ncolor = true # keep\nmarkdown = true\n")
     save_setting(paths.config_file, "ui", "markdown", False)
-    save_setting(paths.config_file, "general", "project_dir", "/srv/project")
+    project = os.path.abspath("/srv/project")  # C:\srv\project on Windows
+    save_setting(paths.config_file, "general", "project_dir", project)
     text = paths.config_file.read_text()
     assert "# my notes" in text and "# keep" in text
     assert saved(paths)["ui"] == {"color": True, "markdown": False}
-    assert load_config(paths).project_dir == "/srv/project"
+    assert load_config(paths).project_dir == project
 
 
 def test_custom_config_file_path(tmp_path, monkeypatch):
@@ -234,7 +236,10 @@ def test_custom_config_file_is_protected(tmp_path):
     policy = Permissions(root, paths, "full", None, lambda *_: None)
     assert policy.decide("Edit", {"file_path": str(root / "settings.toml")}).action == "deny"
     assert policy.decide("Read", {"file_path": str(root / "settings.lock")}).action == "deny"
-    assert f"Edit(/{root / 'settings.toml'})" in policy.rules()
+    file = root / "settings.toml"
+    # Claude Code matches Windows paths as /c/Users/x.
+    rule = windows_rule_path(file) if sys.platform == "win32" else str(file)
+    assert f"Edit(/{rule})" in policy.rules()
 
 
 def test_api_key_source_setting(paths, tmp_path, monkeypatch):

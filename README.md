@@ -2,7 +2,7 @@
 
 # claude-sdk-cli
 
-<p>A lightweight Linux and macOS CLI for the Claude Agent SDK with streaming chat, named sessions, tool approvals, and local usage tracking.</p>
+<p>A lightweight Linux, macOS, and Windows CLI for the Claude Agent SDK with streaming chat, named sessions, tool approvals, and local usage tracking.</p>
 
 <img src="https://img.shields.io/badge/TOML-9C4121.svg?style=default&logo=TOML&logoColor=white" alt="TOML">
 <img src="https://img.shields.io/badge/Rich-FAE742.svg?style=default&logo=Rich&logoColor=black" alt="Rich">
@@ -32,7 +32,7 @@
 
 ## Overview
 
-Run Claude from a regular Linux or macOS terminal, SSH session, or tmux pane. The client uses an Anthropic API key and the official Agent SDK. Eligible monthly Claude API credits can cover these requests once linked to the Claude Console organization that issued the key. [Claude Platform credit policy](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)
+Run Claude from a regular Linux, macOS, or Windows terminal, SSH session, or tmux pane. The client uses an Anthropic API key and the official Agent SDK. Eligible monthly Claude API credits can cover these requests once linked to the Claude Console organization that issued the key. [Claude Platform credit policy](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)
 
 ## Features
 
@@ -71,6 +71,25 @@ curl -fsSL https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/ins
 
 You can also install from a clone or an extracted ZIP of this repository. Running `./install.sh` there installs that local copy instead of downloading one; add `--ref` to download a different version.
 
+#### Windows
+
+On native Windows, run this in PowerShell as your regular user:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.ps1 | iex"
+```
+
+It downloads the source from GitHub, installs uv, Python 3.12 if needed, and the client for the current user, the same way `install.sh` does. It needs no administrator rights and installs no system packages. The client goes into `%USERPROFILE%\.local\bin`. If new terminals won't find `claude-sdk-cli` there, the installer says so and prints the line that adds it to PATH in the current terminal. Pass `--update-path` to add the folder to your user PATH once, so new terminals find it. Options work as a script block:
+
+```powershell
+# Install a specific branch, tag, or commit instead of main
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.ps1))) --ref <branch|tag|commit>
+# Add %USERPROFILE%\.local\bin to your user PATH if new terminals can't find the command
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.ps1))) --update-path
+```
+
+`CLAUDE_SDK_CLI_REF=<ref>` works the same as `--ref`. From a clone, run `powershell -ExecutionPolicy Bypass -File .\install.ps1` to install that local copy.
+
 ### Compatibility
 
 #### Linux
@@ -88,6 +107,12 @@ The bundled SDK requires x86-64 or ARM64 with glibc. Alpine and other musl-based
 #### macOS
 
 macOS 11 or later on Apple silicon or Intel. The installer uses the system's curl, tar, and Bash, and needs access to GitHub and PyPI. Bash, Skills, and MCP use the Seatbelt sandbox built into macOS (`/usr/bin/sandbox-exec`), the same mechanism Claude Code uses there, so there is nothing else to install. Git is only needed for `/commit` and `/rollback`; install it with `xcode-select --install` or Homebrew. Run the installer from a native Terminal on Apple silicon: a shell running under Rosetta installs the Intel build. Seatbelt sandboxes cannot be nested, so if you start the client inside another sandbox, `--doctor` reports isolation as unavailable and Bash, Skills, and MCP stay disabled.
+
+#### Windows
+
+Windows 10 version 1809 or later, or Windows Server 2019 or later, on x64 or ARM64. The SDK publishes no Windows ARM64 build, so on ARM64 the installer uses x64 Python, which Windows runs through emulation. The installer needs access to GitHub, PyPI, and the uv download site. [Git for Windows](https://git-scm.com/downloads/win) is optional: with it, Claude runs commands in Git Bash, and without it, in PowerShell. `/commit` and `/rollback` need Git either way.
+
+Claude Code has no sandbox on native Windows, and neither does this client. Bash, PowerShell, Skills, and MCP stay available, but they run with your own access to the machine, so each command, skill, and MCP call asks for approval, also in `full` mode, and `a` is not offered for commands. File tools work as on Linux and macOS, including the protected paths and `full` mode's automatic project edits. For the sandbox, install the client inside [WSL 2](https://learn.microsoft.com/windows/wsl/install) with `install.sh` and run it there. See [Tool permissions](#tool-permissions) for the details.
 
 ### First session
 
@@ -137,7 +162,7 @@ Create an API key in the Claude Console organization linked to your subscription
 | `~/.local/share/claude-sdk/approvals/` | Tool approvals given with `a`, per session |
 | `~/.local/state/claude-sdk/logs/` | Private diagnostics directory |
 
-Private directories use mode `700` and private files use `600`. The SDK receives the API key, the official Anthropic API endpoint, and its own `CLAUDE_CONFIG_DIR`. The client removes inherited OAuth tokens, provider credentials, proxies, and other conflicting variables. The SDK uses `setting_sources=[]` to isolate the standard Claude Code user settings. System-managed policies still apply. `--doctor` checks configuration locally. Use the Claude Console to check key validity, organization, and credit usage. [SDK Python reference](https://code.claude.com/docs/en/agent-sdk/python) · [Settings scopes](https://code.claude.com/docs/en/settings)
+On Windows these paths are under `%USERPROFILE%`, such as `%USERPROFILE%\.config\claude-sdk\config.toml`, and stay private through the default access control of your user profile. Private directories use mode `700` and private files use `600` on Linux and macOS. The SDK receives the API key, the official Anthropic API endpoint, and its own `CLAUDE_CONFIG_DIR`. The client removes inherited OAuth tokens, provider credentials, proxies, and other conflicting variables. The SDK uses `setting_sources=[]` to isolate the standard Claude Code user settings. System-managed policies still apply. `--doctor` checks configuration locally. Use the Claude Console to check key validity, organization, and credit usage. [SDK Python reference](https://code.claude.com/docs/en/agent-sdk/python) · [Settings scopes](https://code.claude.com/docs/en/settings)
 
 ### Update and uninstall
 
@@ -151,6 +176,8 @@ claude-sdk-cli --uninstall
 ```
 
 `--update` downloads `install.sh` from main and runs it with `--ref`, so it does exactly what the curl install command does, including installing missing OS packages with sudo on Linux. Both commands work on the copy the installer put in place and refuse to touch a development checkout or a copy installed another way.
+
+On Windows `--update` downloads `install.ps1` instead. Windows can't replace or delete a program while it runs, so the installer, or `uv tool uninstall` for `--uninstall`, opens in a new window and finishes once the client has exited. `--uninstall` on Windows deletes the saved data you chose to delete right away.
 
 `--uninstall` asks before it removes the client. It then lists the XDG directories above and asks separately whether to delete them, which removes your settings, saved API key file, sessions, input history, and usage records. Answer no to keep them for a later reinstall. A config file you chose with `--config` or `CLAUDE_SDK_CONFIG` outside these directories is left in place. Add `--purge` to delete them as part of the first confirmation. In scripts, `--yes` skips the questions and keeps your data unless `--purge` is also given. uv and the Python it installed stay in place for other tools.
 
@@ -260,9 +287,9 @@ Describe @clipboard
 ```
 
 - **Wildcards:** `*`, `?` and `[...]` match files, and `**` matches any number of directories. Wildcards work inside the project only, skip hidden files and files Git ignores, and attach at most 20 files. The client lists the matched files and asks `Send? [Y/n]` before sending.
-- **Images:** PNG, JPEG, GIF and WebP files are sent as images, up to 3.75 MB each. `@clipboard` attaches an image copied to the desktop clipboard (needs `wl-paste` on Wayland or `xclip` on X11, or a Mac). Over SSH there is no desktop clipboard, so copy the screenshot to the server and use its path.
+- **Images:** PNG, JPEG, GIF and WebP files are sent as images, up to 3.75 MB each. `@clipboard` attaches an image copied to the desktop clipboard (needs `wl-paste` on Wayland or `xclip` on X11, a Mac, or Windows, where it uses Windows PowerShell). Over SSH there is no desktop clipboard, so copy the screenshot to the server and use its path.
 - **Text:** other files must be UTF-8 text, up to 256 KiB each and 512 KiB per message. Other binary files are refused.
-- **Paths with spaces:** quote them, as in `@"My Notes.md"`, or escape the space with a backslash, as terminals do when a file is dragged in.
+- **Paths with spaces:** quote them, as in `@"My Notes.md"`, or escape the space with a backslash, as terminals do when a file is dragged in. On Windows a backslash separates folders, as in `@src\app.py`, so quote paths with spaces there.
 - **Literal `@`:** write `@@` to send a plain `@`. Words such as `@property` that are not files stay as text, and email addresses are left alone.
 
 Attachments follow the same rules as Claude's Read tool. Protected paths such as `~/.ssh`, `~/.aws`, `.env` and key files are refused, as are files containing an Anthropic API key. A file outside the project is refused in `read` mode and otherwise shown as outside the project with `Send? [y/N]`. Piped input sends wildcard matches without asking and refuses files outside the project.
@@ -303,8 +330,9 @@ To undo a commit, use `/rollback HEAD` or supply its hash. The client shows the 
   Session approvals survive `/permissions` changes, `/plan` and reconnects, carry over to `/branch`, and are restored by `/resume`; `/new` starts with none. The safety checks below still run first, so an approval never unlocks protected files, `.git`, high-risk commands or sandbox bypasses, and changes to `CLAUDE.md`, `.claude/` and `.mcp.json` ask every time.
 - `full` automatically approves ordinary project edits, sandboxed Bash commands passing the policy checks, enabled project skills, and calls to trusted MCP servers. Trusted servers may modify external data. While the Bash sandbox is on, file tools also get what sandboxed Bash already has: reads outside the project (a Glob or Grep whose tree holds protected files still asks) and edits in the sandbox's temp directory. Edits elsewhere outside the project still ask. Protected file rules and isolation requirements still apply. Select it for this run with `/permissions full`, or keep it with `/permissions full save`.
 - `edit` allows validated project edits. Changes to project tool settings, access outside the project, and Bash still require approval.
+- On native Windows there is no sandbox. Claude Code runs commands through its Bash tool in Git Bash, or its PowerShell tool, and the client checks both the same way. Every command asks for approval in every mode except `read`, which denies it, and `a` is not offered because an earlier approval says nothing about the next command. Enabled skills and trusted MCP tools ask too, also in `full` mode. The client still denies commands that name protected paths, including `%USERPROFILE%`, `$env:APPDATA` and Git Bash `/c/...` spellings, and refuses Windows commands that raise privileges, change access control or system settings, delete recursively, or run encoded PowerShell. The SDK still scrubs credentials from the environment of Bash, hooks, and stdio MCP servers. Without a sandbox, an approved command can read and change anything your Windows account can, so read each one before you approve it.
 
-PreToolUse checks apply even when the SDK would automatically approve an operation. The checks restrict sensitive paths, symlink writes, high-risk commands, background commands, and sandbox bypasses. A Bash command that needs approval is limited to 1,800 characters so it can be reviewed; in `full` mode a sandboxed command may be up to 64 KiB, and the text of a quoted heredoc (`<<'EOF'`) fed to a program other than a shell is treated as data for the high-risk command check, though its paths are still checked. Values of `--exclude=` and `--exclude-dir=` are patterns and are not checked as paths. The sandbox blocks Unix sockets, so tools that open one in `$TMPDIR`, such as `tsx`'s command-line runner, fail there; `node --import tsx script.ts` works. Same-user programs can still have access to private data. When subprocess isolation is available, the SDK scrubs credentials from Bash, hooks, and stdio MCP subprocesses. The Bash sandbox (bubblewrap on Linux, Seatbelt on macOS) also limits network and filesystem access: no network, and no access to the client's own config and data, `~/.claude`, or common credential stores such as `~/.ssh`, `~/.aws`, and `~/.config/gh` (plus `~/Library/Keychains` on macOS). Set `sandbox = "required"` to require the sandbox at startup. With `auto`, the client keeps chat and file tools available when isolation is unavailable and disables Bash, skills, and MCP. On macOS the sandbox works out of the box. Its limits differ slightly from Linux. On Linux the client also denies `/proc`, `/sys`, and `/dev` and Bash runs in its own PID namespace. macOS has no `/proc` or `/sys`, so instead the SDK's Seatbelt profile limits device access and keeps sandboxed commands from inspecting processes outside the sandbox. Seatbelt still lets commands talk to the macOS keychain service, so the client can't rule out access to keychain items that macOS releases without a prompt. On Ubuntu, enabling isolation may require an administrator to install `bubblewrap` and `socat` and configure a dedicated AppArmor profile for `/usr/bin/bwrap`. [Ubuntu sandbox setup](https://code.claude.com/docs/en/sandboxing#add-an-apparmor-profile-for-bubblewrap) · [SDK permissions](https://code.claude.com/docs/en/agent-sdk/permissions)
+PreToolUse checks apply even when the SDK would automatically approve an operation. The checks restrict sensitive paths, symlink writes, high-risk commands, background commands, and sandbox bypasses. On Windows, path checks ignore case, accept either separator, and refuse paths that Windows would read differently from how they look: network and device paths (`\\server\share`, `\\?\`), drive-relative paths such as `C:file`, alternate data streams (`file:stream`), names ending in a dot or space, and device names such as `NUL` or `COM1`. Protected paths on Windows also include the Credential Manager, DPAPI, and vault folders under `%APPDATA%` and `%LOCALAPPDATA%`, the gcloud and GitHub CLI folders there, `_netrc`, and `~/.azure`; writes under `%SystemRoot%`, `%ProgramFiles%`, and `%ProgramData%` are blocked. A Bash command that needs approval is limited to 1,800 characters so it can be reviewed; in `full` mode a sandboxed command may be up to 64 KiB, and the text of a quoted heredoc (`<<'EOF'`) fed to a program other than a shell is treated as data for the high-risk command check, though its paths are still checked. Values of `--exclude=` and `--exclude-dir=` are patterns and are not checked as paths. The sandbox blocks Unix sockets, so tools that open one in `$TMPDIR`, such as `tsx`'s command-line runner, fail there; `node --import tsx script.ts` works. Same-user programs can still have access to private data. When subprocess isolation is available, the SDK scrubs credentials from Bash, hooks, and stdio MCP subprocesses. The Bash sandbox (bubblewrap on Linux, Seatbelt on macOS) also limits network and filesystem access: no network, and no access to the client's own config and data, `~/.claude`, or common credential stores such as `~/.ssh`, `~/.aws`, and `~/.config/gh` (plus `~/Library/Keychains` on macOS). Set `sandbox = "required"` to require the sandbox at startup. With `auto`, the client keeps chat and file tools available when isolation is unavailable and disables Bash, skills, and MCP. On macOS the sandbox works out of the box. Its limits differ slightly from Linux. On Linux the client also denies `/proc`, `/sys`, and `/dev` and Bash runs in its own PID namespace. macOS has no `/proc` or `/sys`, so instead the SDK's Seatbelt profile limits device access and keeps sandboxed commands from inspecting processes outside the sandbox. Seatbelt still lets commands talk to the macOS keychain service, so the client can't rule out access to keychain items that macOS releases without a prompt. On Ubuntu, enabling isolation may require an administrator to install `bubblewrap` and `socat` and configure a dedicated AppArmor profile for `/usr/bin/bwrap`. [Ubuntu sandbox setup](https://code.claude.com/docs/en/sandboxing#add-an-apparmor-profile-for-bubblewrap) · [SDK permissions](https://code.claude.com/docs/en/agent-sdk/permissions)
 
 ## Project instructions, skills, and MCP
 
@@ -359,6 +387,7 @@ Eligible Claude Max, Ultra, and Team plans include monthly API credits. Anthropi
 
 - Run `claude-sdk-cli --doctor` for a local check of Python, SDK, whether `claude-sdk-cli` on PATH is this copy, key configuration, terminal encoding, file permissions, and subprocess isolation. The check makes no model request.
 - If the install finished but `claude-sdk-cli` says `command not found`, `~/.local/bin` isn't on your PATH. This happens, for example, on Ubuntu servers with a `~/.bash_profile`, because Bash then skips the `~/.profile` that would add it. Run `export PATH="$HOME/.local/bin:$PATH"` in that terminal, and rerun the install command with `--update-path` (or add that line to your startup file yourself) so new terminals find it. `--update` reports the same problem.
+- On Windows, if `claude-sdk-cli` is not recognized, run the line the installer printed, such as `$env:Path = "$HOME\.local\bin;$env:Path"`, and rerun the install command with `--update-path` so new terminals find it. If the client asks for a UTF-8 terminal, set `PYTHONUTF8=1` and start it again. Windows Terminal is recommended.
 - If text is garbled, run `claude-sdk-cli --doctor` and `locale charmap`. Use UTF-8 in your terminal, SSH session, and tmux, and choose a font with the glyphs you need.
 - For a 401, check whether the API key is complete, revoked, or expired. For a 403, check the organization, workspace, role, and model. [Claude API errors](https://platform.claude.com/docs/en/api/errors)
 - If the SDK reports a bubblewrap error, restart the updated client and use `claude-sdk-cli --doctor` to check isolation support.
@@ -376,6 +405,7 @@ Eligible Claude Max, Ultra, and Team plans include monthly API credits. Anthropi
     │       ├── ci.yml
     │       └── release.yml
     ├── README.md
+    ├── install.ps1
     ├── install.sh
     ├── packaging
     │   └── bwrap.apparmor
@@ -405,7 +435,7 @@ uv run --locked claude-sdk-cli
 
 The development group adds pytest 9.2.0. Hatchling builds the distribution. Use `uv tree --locked --no-dev` for the runtime dependency tree or `uv tree --locked` to include the test dependencies.
 
-Run `uv run --locked pytest -q` for the default suite. It runs on Linux and macOS and includes Chinese input, editing and multiline paste through a pseudo-terminal, plus session handling, tool permissions, Git commands and usage accounting.
+Run `uv run --locked pytest -q` for the default suite. It runs on Linux, macOS, and Windows. On Linux and macOS it includes Chinese input, editing and multiline paste through a pseudo-terminal, plus session handling, tool permissions, Git commands and usage accounting. On Windows it skips the pseudo-terminal, `install.sh`, and sandbox tests and runs `tests/test_windows.py`, which checks the Windows path and command rules on real Windows paths. CI also runs `install.ps1` with Windows PowerShell 5.1 at each pull request's commit.
 
 On Linux with working bubblewrap, run the bundled Claude engine check with outbound networking disabled. The test uses a temporary project and a dummy key to check Skill discovery and local MCP startup.
 

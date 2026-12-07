@@ -4,15 +4,17 @@ from importlib.metadata import version
 import logging
 import os
 from pathlib import Path
+import shutil
 import stat
 import sys
 import tomllib
 
 from claude_agent_sdk import ClaudeSDKError
 
-from .agent import Agent, macos, sandbox_available
+from .agent import Agent, macos, native_windows, sandbox_available
 from .auth import AuthError, bundled_engine, conflicts, get_key, isolated_process, read_key
 from .commands import dispatch
+from .compat import enable_virtual_terminal, is_link
 from .config import CONFIG_VAR, EFFORTS, KEY_SOURCES, Paths, load_config, model_name, setting_path
 from . import maintenance
 from .renderer import Renderer, clean_text
@@ -63,6 +65,10 @@ def configured_key_source(paths):
 
 
 def doctor(paths):
+    if native_windows() and hasattr(sys.stdout, "reconfigure"):
+        # Piped output on Windows uses the ANSI code page, which may lack a character in
+        # a path; show a replacement instead of failing the check.
+        sys.stdout.reconfigure(errors="replace")
     print(f"Python {sys.version.split()[0]} · Claude Agent SDK {version('claude-agent-sdk')}")
     encoding = sys.stdout.encoding or "unknown"
     print(f"Terminal encoding: {encoding}")
@@ -72,6 +78,10 @@ def doctor(paths):
             info = target.lstat()
         except FileNotFoundError:
             print(f"{target}: missing")
+            continue
+        if native_windows():
+            # Windows keeps access in ACLs, and a profile folder is private to its user.
+            print(f"{target} · {'link, not used' if is_link(info) else 'in your user profile'}")
             continue
         acceptable = not stat.S_ISLNK(info.st_mode) and not info.st_mode & 0o077 and info.st_uid == os.getuid()
         print(f"{target} · {stat.S_IMODE(info.st_mode):04o} · {'private' if acceptable else 'check permissions and ownership'}")
@@ -89,6 +99,11 @@ def doctor(paths):
     except RuntimeError as exc:
         print(f"SDK engine: {exc}")
         return 1
+    if native_windows():
+        print(f"Windows shell for Bash: {git_bash() or 'Git Bash not found, commands run in PowerShell'}")
+        print("Native Windows has no sandbox. Bash, PowerShell, skills, and MCP are available, "
+              "and each call asks for approval. Use WSL 2 for the Linux sandbox.")
+        return 0
     isolated = sandbox_available()
     if macos():
         missing = "sandbox-exec is missing, or this client already runs inside a sandbox"
@@ -98,6 +113,19 @@ def doctor(paths):
     if not isolated:
         print("File tools are available. Bash, skills, and MCP are disabled.")
     return 0
+
+
+def git_bash():
+    """The Git Bash that Claude Code on Windows runs Bash commands in, if it can find one."""
+    configured = os.environ.get("CLAUDE_CODE_GIT_BASH_PATH")
+    if configured:
+        return configured if Path(configured).is_file() else None
+    git = shutil.which("git")
+    if git:
+        for candidate in (Path(git).parent.parent / "bin/bash.exe", Path(git).parent / "bash.exe"):
+            if candidate.is_file():
+                return str(candidate)
+    return None
 
 
 async def run(args, config, paths, root, key, source, engine):
@@ -171,8 +199,11 @@ def main(argv=None):
         config.color = config.color and not config.color_locked
         if not all((stream.encoding or "").lower().replace("-", "") == "utf8"
                    for stream in (sys.stdin, sys.stdout)):
+            if native_windows():
+                raise ValueError("A UTF-8 terminal is required. Restart with PYTHONUTF8=1 set.")
             locale_name = "en_US.UTF-8" if macos() else "C.UTF-8"
             raise ValueError(f"A UTF-8 terminal is required. Restart with LANG={locale_name}.")
+        enable_virtual_terminal()
         engine = bundled_engine()
         key, source = get_key(paths, config.api_key_source)
         # SDK exceptions and subprocess diagnostics are shown through the redacting renderer.

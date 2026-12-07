@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import dataclass
 import json
+import ntpath
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,7 @@ from uuid import UUID
 
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
+from .compat import windows
 from .config import private_dir, private_open, write_private_text
 
 READ_TOOLS = ("Read", "Glob", "Grep")
@@ -35,6 +37,25 @@ HOME_CREDENTIALS = (
 )
 # macOS keeps login keychains here instead of ~/.local/share/keyrings.
 MACOS_HOME_CREDENTIALS = ("Library/Keychains",)
+# Native Windows credential stores: DPAPI master keys, Credential Manager and the vault
+# under %APPDATA% and %LOCALAPPDATA%, plus tools that keep tokens there instead of ~/.config.
+WINDOWS_HOME_CREDENTIALS = ("_netrc", ".azure")
+WINDOWS_APPDATA_CREDENTIALS = (
+    "Microsoft/Credentials", "Microsoft/Protect", "Microsoft/Vault", "Microsoft/Crypto",
+    "gcloud", "GitHub CLI",
+)
+WINDOWS_LOCALAPPDATA_CREDENTIALS = ("Microsoft/Credentials", "Microsoft/Vault")
+# Windows system locations, from the variables Windows sets, with the usual defaults.
+WINDOWS_SYSTEM_WRITE_ROOTS = (
+    ("SYSTEMROOT", "C:/Windows"), ("PROGRAMFILES", "C:/Program Files"),
+    ("PROGRAMFILES(X86)", "C:/Program Files (x86)"), ("PROGRAMDATA", "C:/ProgramData"),
+)
+# Device names Windows reserves in every directory, with or without an extension.
+WINDOWS_RESERVED_NAMES = frozenset(
+    ["con", "prn", "aux", "nul", "conin$", "conout$"]
+    + [f"{device}{suffix}" for device in ("com", "lpt") for suffix in "0123456789\u00b9\u00b2\u00b3"]
+)
+WINDOWS_INVALID_CHARS = frozenset('<>"|?*')
 SAFE_DEVICES = tuple(Path(path) for path in ("/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"))
 PRIVILEGED = re.compile(
     r"(?:^|[\s;/|&(`])(?:sudo|doas|su|pkexec|mount|umount|mkfs[\w.]*|"
@@ -52,6 +73,18 @@ SHELL_WRAPPERS = frozenset({
     "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac",
     "select", "function", "coproc",
 })
+# Windows commands that raise privileges, change access control or system configuration,
+# or delete recursively, in cmd and PowerShell spelling. Without a sandbox these are refused
+# like the POSIX ones above, and so is an encoded PowerShell command that can't be reviewed.
+WINDOWS_PRIVILEGED = re.compile(
+    r"(?i)(?:^|[\s;|&(`'\"])(?:runas|takeown|icacls|cacls|diskpart|bcdedit|vssadmin|cipher"
+    r"|set-executionpolicy|set-mppreference|add-mppreference|bitsadmin"
+    r"|reg(?:\.exe)?\s+(?:add|delete|import|load|restore|copy)"
+    r"|net(?:\.exe)?\s+(?:user|localgroup|share)|format(?:\.com)?\s+[a-z]:)(?=$|[\s;|&)`'\"])"
+    r"|(?i:\bstart-process\b[^\n;&|]*-verb\s+runas)"
+    r"|(?i:\b(?:remove-item|ri|del|erase|rd|rmdir)\b[^\n;&|]*\s(?:-r(?:ecurse)?\b|/s\b))"
+    r"|(?i:\b(?:powershell|pwsh)(?:\.exe)?\b[^\n;&|]*\s-(?:e|ec|enc|encodedcommand)\s)"
+)
 # Programs approved per subcommand, so approving `git status` does not cover `git push`.
 SUBCOMMAND_TOOLS = frozenset({
     "git", "npm", "pnpm", "yarn", "npx", "bun", "uv", "uvx", "pip", "pip3", "poetry", "cargo",
@@ -69,6 +102,8 @@ SEPARATORS = frozenset({";", "&&", "||", "|", "|&"})
 REDIRECTS = frozenset({"<", ">", ">>", ">|", "<>", "&>", "&>>", ">&", "<&", "<<<"})
 PROGRAM = re.compile(r"[A-Za-z0-9_][\w.+/-]*")
 SUBCOMMAND = re.compile(r"[A-Za-z0-9][\w.:-]*")
+# Variables a Windows shell command can use to name a protected directory.
+WINDOWS_PATH_VARIABLES = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "PROGRAMDATA")
 SCOPE_KINDS = frozenset({"edit-project", "edit", "read", "bash", "bash-exact", "skill", "tool"})
 
 
@@ -130,13 +165,75 @@ def bash_programs(command):
     return programs
 
 
+def windows_path_problem(raw):
+    """Return why a path given to a file tool is unsafe on Windows, or None.
+
+    Windows ignores trailing dots and spaces in a name, so "CLAUDE.md." is CLAUDE.md, and
+    reads "name:stream" as an alternate data stream of name. Both would slip past checks
+    that compare names. Device names, drive-relative paths and network or device prefixes
+    are refused for the same reason.
+    """
+    if raw.startswith(("\\\\", "//", "\\??\\")):
+        return "Network and device paths are blocked."
+    drive, rest = ntpath.splitdrive(raw)
+    if drive and not rest.startswith(("\\", "/")):
+        return "Drive-relative paths such as C:file are blocked."
+    if ":" in rest:
+        return "Alternate data streams are blocked."
+    for part in re.split(r"[\\/]+", rest):
+        if part in ("", ".", ".."):
+            continue
+        if part != part.rstrip(". "):
+            return "Names ending in a dot or space are blocked."
+        if any(char in WINDOWS_INVALID_CHARS or ord(char) < 32 for char in part):
+            return "The path contains characters Windows does not allow."
+        if part.split(".")[0].rstrip(" ").casefold() in WINDOWS_RESERVED_NAMES:
+            return "Windows device names such as NUL or COM1 are blocked."
+    return None
+
+
+def windows_rule_path(path):
+    """The form Claude Code matches Windows paths in: C:\\Users\\x becomes /c/Users/x."""
+    drive = path.drive
+    if len(drive) != 2 or drive[1] != ":":
+        return None
+    return f"/{drive[0].lower()}{path.as_posix()[2:]}"
+
+
+def windows_environment_path(name, default):
+    value = os.environ.get(name)
+    return Path(value) if value and Path(value).is_absolute() else Path(default)
+
+
+def windows_shell_words(command):
+    """Expand the path spellings a native Windows shell command can use.
+
+    Returns the command with $HOME, $env:NAME, %NAME% and Git Bash /c/ drive paths
+    rewritten to plain Windows paths, so the protected-path check sees what the shell
+    would open. A leading ~ is expanded later, word by word.
+    """
+    home = str(Path.home())
+    for name in WINDOWS_PATH_VARIABLES:
+        value = home if name == "HOME" else os.environ.get(name)
+        if not value:
+            continue
+        command = re.sub(
+            rf"(?i)(?:\$\{{(?:env:)?{re.escape(name)}\}}|\$(?:env:)?{re.escape(name)}(?![\w(])"
+            rf"|%{re.escape(name)}%)",
+            lambda _: value.replace("\\", "/"), command)
+    return re.sub(r"(?i)(^|[\s'\"=;|&(<>])/([a-z])(?=/)",
+                  lambda m: f"{m.group(1)}{m.group(2).upper()}:", command)
+
+
 def sandbox_temp_alias():
     """The per-user directory the engine points $TMPDIR at for sandboxed Bash.
 
     Claude Code appends claude-<uid> to CLAUDE_CODE_TMPDIR, which defaults to /tmp on macOS
     and to the process temp directory elsewhere. The client strips CLAUDE_CODE_TMPDIR from
-    the engine's environment, so the default always applies.
+    the engine's environment, so the default always applies. Native Windows has no sandbox.
     """
+    if windows():
+        return None
     base = "/tmp" if sys.platform == "darwin" else (os.environ.get("TMPDIR") or "/tmp")
     return Path(os.path.normpath(base)) / f"claude-{os.getuid()}"
 
@@ -227,11 +324,16 @@ def valid_key(key):
 
 
 class Permissions:
-    def __init__(self, root, paths, mode, approval, show_tool, *, subprocess_isolated=True):
+    def __init__(self, root, paths, mode, approval, show_tool, *, subprocess_isolated=True,
+                 unsandboxed=False):
         self.root = root
         self.mode = mode
         self.subprocess_isolated = subprocess_isolated
+        # Native Windows has no sandbox: shell commands, skills and MCP tools run with the
+        # user's full access, so each call asks, also in full mode.
+        self.unsandboxed = unsandboxed
         self.macos = sys.platform == "darwin"
+        self.windows = sys.platform == "win32"
         self.approval = approval
         self.show_tool = show_tool
         self.approved = set()
@@ -242,30 +344,53 @@ class Permissions:
         self.servers = set()
         self.temp_alias = sandbox_temp_alias()
         self.protect(paths)
-        self.system_write_roots = SYSTEM_WRITE_ROOTS + (MACOS_SYSTEM_WRITE_ROOTS if self.macos else ())
+        if self.windows:
+            self.system_write_roots = tuple(
+                windows_environment_path(name, default).resolve()
+                for name, default in WINDOWS_SYSTEM_WRITE_ROOTS)
+        else:
+            self.system_write_roots = SYSTEM_WRITE_ROOTS + (MACOS_SYSTEM_WRITE_ROOTS if self.macos else ())
+
+    def fold(self, text):
+        """Names compare without case on Windows, where the file system ignores it."""
+        return text.casefold() if self.windows else text
 
     def protect(self, paths):
         """Block the client's own files, wherever --config or [prompt] put them."""
+        home = Path.home()
+        if self.windows:
+            # /proc, /sys and /dev would only name folders on the current drive there.
+            appdata = windows_environment_path("APPDATA", home / "AppData/Roaming")
+            local = windows_environment_path("LOCALAPPDATA", home / "AppData/Local")
+            platform = (
+                *(home / name for name in WINDOWS_HOME_CREDENTIALS),
+                *(appdata / name for name in WINDOWS_APPDATA_CREDENTIALS),
+                *(local / name for name in WINDOWS_LOCALAPPDATA_CREDENTIALS),
+            )
+        else:
+            platform = (Path("/proc"), Path("/sys"), Path("/dev"))
         own_files = (paths.config_file, paths.system_prompt)
         self.protected = tuple(dict.fromkeys(p.resolve() for p in (
-            paths.config, paths.data, paths.state, Path.home() / ".claude",
-            Path.home() / ".config/gcloud", Path.home() / ".local/share/keyrings",
-            Path("/proc"), Path("/sys"), Path("/dev"),
-            *(Path.home() / name for name in HOME_CREDENTIALS),
-            *(Path.home() / name for name in (MACOS_HOME_CREDENTIALS if self.macos else ())),
+            paths.config, paths.data, paths.state, home / ".claude",
+            home / ".config/gcloud", home / ".local/share/keyrings",
+            *platform,
+            *(home / name for name in HOME_CREDENTIALS),
+            *(home / name for name in (MACOS_HOME_CREDENTIALS if self.macos else ())),
             *own_files, *(path.with_suffix(".lock") for path in own_files),
         )))
 
     def sensitive(self, path):
         return (
             any(path.is_relative_to(p) for p in self.protected)
-            or any(part in SECRET_DIRS for part in path.parts)
+            or any(self.fold(part) in SECRET_DIRS for part in path.parts)
             or any(path.match(pattern) for pattern in SECRET_NAMES)
             or path in (Path("/etc/shadow"), Path("/etc/gshadow"))
         )
 
     def bash_paths(self, command):
         """Yield (normalized, resolved) paths for each shell word, or None if one cannot be resolved."""
+        if self.windows:
+            command = windows_shell_words(command)
         try:
             lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&`")
             lexer.whitespace_split = True
@@ -275,6 +400,10 @@ class Permissions:
             words = list(lexer)
         except ValueError:
             words = re.split(r"[\s;()<>|&`'\"]+", command)
+        if self.windows:
+            # PowerShell and cmd keep backslashes that POSIX quoting would remove, so
+            # check the words both ways.
+            words = list(dict.fromkeys([*words, *re.split(r"[\s;()<>|&`'\",]+", command)]))
         home = str(Path.home())
         for word in words:
             if word.startswith(EXCLUDE_OPTIONS):
@@ -368,8 +497,16 @@ class Permissions:
             return Decision("allow", "Approved earlier in this session.")
         return Decision("ask", reason, scope)
 
+    def shell_tools(self):
+        """Claude Code on native Windows runs commands through Bash (Git Bash) or PowerShell."""
+        return ("Bash", "PowerShell") if self.windows else ("Bash",)
+
+    def touches_prompt(self, command):
+        return any(paths is not None and self.fold(paths[0].name) == self.fold("CLAUDE.md")
+                   for paths in self.bash_paths(command))
+
     def bash_scope(self, command):
-        if any(paths is not None and paths[0].name == "CLAUDE.md" for paths in self.bash_paths(command)):
+        if self.touches_prompt(command):
             return None
         programs = bash_programs(command)
         if not programs:
@@ -381,9 +518,14 @@ class Permissions:
     def rules(self):
         patterns = [f"**/{p}" for p in SECRET_NAMES]
         patterns += [f"**/{p}/**" for p in SECRET_DIRS]
-        patterns += [f"/{p}/**" for p in self.protected]
+        if self.windows:
+            # Claude Code matches Windows paths as /c/Users/x; "//" makes the rule absolute.
+            rules = [(rule, p) for p in self.protected if (rule := windows_rule_path(p))]
+        else:
+            rules = [(str(p), p) for p in self.protected]
+        patterns += [f"/{rule}/**" for rule, _ in rules]
         # Single files, such as a config file chosen with --config, need an exact rule too.
-        patterns += [f"/{p}" for p in self.protected if not p.is_dir()]
+        patterns += [f"/{rule}" for rule, p in rules if not p.is_dir()]
         return [
             f"{tool}({pattern})"
             for tool in ("Read", "Edit")
@@ -393,36 +535,42 @@ class Permissions:
     def decide(self, name, fields):
         if self.mode == "read" and name not in READ_TOOLS:
             return Decision("deny", "This tool is disabled in read-only mode.")
-        if not self.subprocess_isolated and name not in READ_TOOLS + EDIT_TOOLS:
+        if (not self.subprocess_isolated and not self.unsandboxed
+                and name not in READ_TOOLS + EDIT_TOOLS):
             return Decision("deny", "Only file tools are available without subprocess isolation.")
-        if name == "Bash":
+        if name in self.shell_tools():
             command = fields.get("command", "")
-            unattended = self.mode == "full" and self.sandboxed_bash
+            unattended = self.mode == "full" and self.sandboxed_bash and not self.unsandboxed
             limit = SANDBOXED_COMMAND_LIMIT if unattended else PROMPT_COMMAND_LIMIT
             if not isinstance(command, str) or not command or len(command) > limit:
-                return Decision("deny", f"Blocked: Bash commands are limited to {limit} characters. "
+                return Decision("deny", f"Blocked: {name} commands are limited to {limit} characters. "
                                         "Write long scripts to a file first.")
-            if (PRIVILEGED.search(heredoc_split(command)[0])
+            shell_text = heredoc_split(command)[0] if name == "Bash" else command
+            if (PRIVILEGED.search(shell_text)
+                    or (self.windows and WINDOWS_PRIVILEGED.search(command))
                     or fields.get("dangerouslyDisableSandbox")
                     or fields.get("run_in_background")
                     or self.bash_protected(command)
                     or re.search(r"\b(?:ANTHROPIC_API_KEY|CLAUDE_SDK_API_KEY)\b", command)):
                 return Decision("deny", "Blocked: high-risk command, background execution, sensitive path, or sandbox bypass.")
-            touches_prompt = any(paths[0].name == "CLAUDE.md" for paths in self.bash_paths(command))
-            if unattended and not touches_prompt:
+            if unattended and not self.touches_prompt(command):
                 return Decision("allow", "Sandboxed Bash in full mode.")
             if len(command) > PROMPT_COMMAND_LIMIT:
-                return Decision("deny", f"Blocked: Bash commands that need approval are limited to "
+                return Decision("deny", f"Blocked: {name} commands that need approval are limited to "
                                         f"{PROMPT_COMMAND_LIMIT} characters so they can be reviewed.")
+            if self.unsandboxed:
+                # Without a sandbox an earlier approval says nothing about the next command.
+                return Decision("ask", f"Native Windows has no sandbox, so every {name} command "
+                                       "requires approval.")
             return self.ask("Running a Bash command requires approval.", self.bash_scope(command))
         if name == "Skill":
             skill = fields.get("skill")
-            if self.mode == "full" and skill in self.skills:
+            if self.mode == "full" and skill in self.skills and not self.unsandboxed:
                 return Decision("allow", "Enabled project skill in full mode.")
             scope = (Scope((("skill", skill),), f"Always allow the {skill} skill in this session")
                      if isinstance(skill, str) and skill else None)
             return self.ask("Loading a project skill requires approval.", scope)
-        if self.mode == "full" and name.startswith("mcp__"):
+        if self.mode == "full" and name.startswith("mcp__") and not self.unsandboxed:
             parts = name.split("__", 2)
             if len(parts) == 3 and parts[1] in self.servers and parts[2]:
                 return Decision("allow", "Trusted MCP server in full mode.")
@@ -436,15 +584,21 @@ class Permissions:
             if not isinstance(pattern, str):
                 return Decision("deny", "Invalid search scope.")
             if name == "Glob" and (
-                pattern.startswith(("/", "~")) or ".." in Path(pattern).parts
+                pattern.startswith(("/", "~", "\\")) or ".." in Path(pattern).parts
+                or (self.windows and (ntpath.splitdrive(pattern)[0] or ":" in pattern))
             ):
                 return Decision("deny", "Glob pattern must stay within the search directory.")
-            if any(part in pattern for part in SECRET_DIRS + (".env", "api_key", "credentials.json")):
+            if any(part in self.fold(pattern)
+                   for part in SECRET_DIRS + (".env", "api_key", "credentials.json")):
                 return Decision("deny", "Searching sensitive files is blocked.")
         else:
             raw = fields.get("file_path") or fields.get("notebook_path")
         if not isinstance(raw, str) or not raw or raw.startswith(("//", "\\\\")):
             return Decision("deny", "Missing or invalid path.")
+        if self.windows:
+            problem = windows_path_problem(raw)
+            if problem:
+                return Decision("deny", f"Blocked: {problem}")
         try:
             original = Path(raw).expanduser()
             original = original if original.is_absolute() else self.root / original
@@ -506,7 +660,8 @@ class Permissions:
             return Decision("allow", "Read within the project.")
         if path.is_relative_to(self.root / ".git"):
             return Decision("deny", "Changes to Git internal files are blocked.")
-        if ".claude" in path.relative_to(self.root).parts or path.name in (".mcp.json", "CLAUDE.md"):
+        if (".claude" in map(self.fold, path.relative_to(self.root).parts)
+                or self.fold(path.name) in (".mcp.json", self.fold("CLAUDE.md"))):
             return Decision("ask", "Changing project tool or agent configuration requires approval.")
         if self.mode in ("edit", "full"):
             return Decision("allow", "Verified edit within the project.")

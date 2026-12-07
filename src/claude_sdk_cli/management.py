@@ -1,15 +1,19 @@
 """Local project skill and private MCP configuration commands."""
 from contextlib import contextmanager, suppress
 from dataclasses import replace
-import fcntl
+import errno
+import hashlib
 import os
+from pathlib import Path
 import re
 import stat
+import tempfile
 import tomllib
 from uuid import uuid4
 
 import tomlkit
 
+from .compat import is_link, lock, open_flags, windows
 from .config import private_open, validate_skill_names, write_private_text
 from .integrations import configured_mcp, skill_body
 
@@ -29,7 +33,7 @@ def read_settings(path):
 def save_settings(agent, command, action, name, original=None, spec=None):
     path = agent.paths.config_file
     with private_open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, "r+") as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX)
+        lock(guard)
         doc = read_settings(path)
         if command == "/skills":
             projects = doc.setdefault("project_skills", {})
@@ -62,7 +66,16 @@ def save_settings(agent, command, action, name, original=None, spec=None):
 
 @contextmanager
 def skill_directory(root, name, create=False):
-    """Yield the locked directory fd, or None if a non-creating lookup misses."""
+    """Yield the locked directory, or None if a non-creating lookup misses.
+
+    On POSIX the directory is an fd opened without following symlinks. Windows can't open
+    a directory as an fd, so there it is a Path whose every part was checked not to be a
+    symlink or junction.
+    """
+    if windows():
+        with windows_skill_directory(root, name, create) as directory:
+            yield directory
+        return
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open(root, flags)
     try:
@@ -79,18 +92,66 @@ def skill_directory(root, name, create=False):
                 return
             os.close(fd)
             fd = child
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        lock(fd)
         yield fd
     finally:
         os.close(fd)
 
 
+@contextmanager
+def windows_skill_directory(root, name, create):
+    directory = Path(root)
+    for part in (".claude", "skills", name):
+        directory = directory / part
+        if create:
+            with suppress(FileExistsError):
+                directory.mkdir()
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            if create:
+                raise
+            yield None
+            return
+        if not stat.S_ISDIR(info.st_mode) or is_link(info):
+            # OSError like O_NOFOLLOW on POSIX, so both platforms report a link the same way.
+            raise OSError(errno.ELOOP, "Expected a directory, not a link", str(directory))
+    # A directory can't be locked on Windows; lock a per-user file named after it instead.
+    digest = hashlib.sha256(str(directory).casefold().encode()).hexdigest()[:32]
+    guard_path = Path(tempfile.gettempdir()) / f"claude-sdk-skill-{digest}.lock"
+    with open(guard_path, "a+b") as guard:
+        lock(guard)
+        yield directory
+
+
+def skill_file(directory):
+    """Open SKILL.md in a skill directory for reading, or return None if it is missing."""
+    if isinstance(directory, Path):
+        path = directory / "SKILL.md"
+        try:
+            if is_link(path.lstat()):
+                raise OSError(errno.ELOOP, "Expected a regular SKILL.md, not a link", str(path))
+            return os.open(path, os.O_RDONLY | open_flags())
+        except FileNotFoundError:
+            return None
+    try:
+        return os.open("SKILL.md", os.O_RDONLY | open_flags(), dir_fd=directory)
+    except FileNotFoundError:
+        return None
+
+
+def remove_skill_file(directory):
+    if isinstance(directory, Path):
+        os.unlink(directory / "SKILL.md")
+    else:
+        os.unlink("SKILL.md", dir_fd=directory)
+
+
 def read_skill(fd):
     if fd is None:
         return None
-    try:
-        file = os.open("SKILL.md", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-    except FileNotFoundError:
+    file = skill_file(fd)
+    if file is None:
         return None
     with os.fdopen(file, encoding="utf-8") as stream:
         info = os.fstat(stream.fileno())
@@ -104,6 +165,16 @@ def save_skill(root, name, original, content):
         if read_skill(fd) != original:
             raise ValueError("The skill changed while editing. Reopen it and try again.")
         temp = ".skill-" + uuid4().hex
+        if isinstance(fd, Path):
+            temp_path = fd / temp
+            try:
+                with open(temp_path, "x", encoding="utf-8", newline="") as stream:
+                    stream.write(content)
+                os.replace(temp_path, fd / "SKILL.md")
+            finally:
+                with suppress(FileNotFoundError):
+                    os.unlink(temp_path)
+            return
         file = os.open(temp, os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o600, dir_fd=fd)
         try:
             with os.fdopen(file, "w", encoding="utf-8") as stream:
@@ -166,7 +237,7 @@ async def manage(agent, command, action, name=None):
                 save_settings(agent, command, action, name)
                 if content is not None:
                     try:
-                        os.unlink("SKILL.md", dir_fd=fd)
+                        remove_skill_file(fd)
                     except OSError as exc:
                         removal_error = exc
     elif skill and action == "enable":
@@ -211,5 +282,5 @@ async def manage(agent, command, action, name=None):
         agent.plugin = None
     if removal_error:
         raise ValueError(f"Skill disabled. Could not remove {path}: {removal_error}")
-    if action != "remove" and not agent.subprocess_isolated:
+    if action != "remove" and not agent.external_tools_available:
         agent.render.line("Activation requires working subprocess isolation. Check --doctor.")

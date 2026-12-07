@@ -1,10 +1,13 @@
 import asyncio
 import os
 from pathlib import Path
+import re
+import sys
 
 from claude_agent_sdk import ToolPermissionContext
 
 from claude_sdk_cli.permissions import Permissions, bash_programs, heredoc_split
+from conftest import posix_only
 
 
 def test_path_and_tool_policy(paths, tmp_path):
@@ -96,6 +99,8 @@ def test_bash_protected_paths_are_matched_as_paths(paths, tmp_path):
         "cat x#;cat /proc/self/environ",
         f"ls {paths.config}",
     ):
+        if sys.platform == "win32" and re.search(r"/(proc|sys|dev)/", command.replace('"', "")):
+            continue  # Windows has no /proc, /sys or /dev to protect.
         assert policy.decide("Bash", {"command": command}).action == "deny", command
 
 
@@ -165,6 +170,8 @@ def test_always_allow_bash_covers_the_approved_programs_only(paths, tmp_path):
             "pytest; rm -rf build", "sudo pytest", "pytest ~/.ssh/id_rsa", "git status /proc/self/environ",
             "pytest $ANTHROPIC_API_KEY", "pytest x#;cat /proc/self/environ",
         ):
+            if sys.platform == "win32" and "/proc/" in command:
+                continue  # Windows has no /proc to protect.
             assert policy.decide("Bash", {"command": command}).action == "deny", command
         assert policy.decide("Bash", {"command": "pytest", "dangerouslyDisableSandbox": True}).action == "deny"
         assert policy.decide("Bash", {"command": "pytest", "run_in_background": True}).action == "deny"
@@ -245,7 +252,7 @@ def test_approvals_are_saved_per_session_and_can_be_inherited(paths, tmp_path):
     reloaded.load(paths.data, second)
     assert reloaded.decide("Bash", {"command": "pytest"}).action == "allow"
     stored = paths.data / "approvals" / f"{second}.json"
-    assert stored.stat().st_mode & 0o077 == 0
+    assert sys.platform == "win32" or stored.stat().st_mode & 0o077 == 0
     stored.write_text('[["bash", "curl"], ["anything", "x"], "junk", ["bash", 1]]')
     reloaded.load(paths.data, second)
     assert reloaded.approved == {("bash", "curl")}
@@ -264,6 +271,7 @@ def sandboxed_full(root, paths, tmp_path, mode="full"):
     return policy, temp
 
 
+@posix_only
 def test_full_mode_file_tools_cover_the_whole_sandbox_temp_dir(paths, tmp_path):
     root = tmp_path / "project"
     root.mkdir()
@@ -305,6 +313,7 @@ def test_full_mode_file_tools_cover_the_whole_sandbox_temp_dir(paths, tmp_path):
     assert policy.decide("Write", {"file_path": str(temp / "fix-ui.cjs")}).action == "deny"
 
 
+@posix_only
 def test_sandbox_temp_dir_reached_through_a_symlinked_parent(paths, tmp_path):
     # macOS: the engine uses /tmp/claude-<uid>, and /tmp links to /private/tmp.
     root = tmp_path / "project"
@@ -319,6 +328,7 @@ def test_sandbox_temp_dir_reached_through_a_symlinked_parent(paths, tmp_path):
     assert policy.decide("Write", {"file_path": str(alias / temp.name / "inner" / "a.py")}).action == "deny"
 
 
+@posix_only
 def test_ask_mode_approves_the_sandbox_temp_dir_once(paths, tmp_path):
     root = tmp_path / "project"
     root.mkdir()
@@ -332,6 +342,7 @@ def test_ask_mode_approves_the_sandbox_temp_dir_once(paths, tmp_path):
     assert policy.decide("Write", {"file_path": str(tmp_path / "elsewhere.cjs")}).action == "ask"
 
 
+@posix_only
 def test_full_mode_reads_outside_the_project_like_sandboxed_bash(paths, tmp_path):
     root = tmp_path / "project"
     root.mkdir()
@@ -376,6 +387,7 @@ def test_heredoc_split_only_frees_quoted_data_bodies():
     assert data == ["\tprint(1)"] and shell.endswith("echo ok")
 
 
+@posix_only
 def test_full_mode_bash_runs_long_heredocs_and_keeps_real_blocks(paths, tmp_path):
     root = tmp_path / "project"
     root.mkdir()

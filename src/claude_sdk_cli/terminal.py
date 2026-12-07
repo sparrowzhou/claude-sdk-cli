@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import sys
 
 from prompt_toolkit import PromptSession
@@ -12,6 +13,7 @@ from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.patch_stdout import patch_stdout
 
 from .attachments import CLIPBOARD, GLOB_CHARS, human_size
+from .compat import windows
 from .commands import CHOICES, FILTER_COMMANDS, FILTERS, HELP, SETTING_SECTIONS, enter_hint, matching_names
 from . import settings
 from .config import private_open
@@ -30,7 +32,8 @@ def path_completions(word, root):
     if CLIPBOARD.startswith(prefix) and prefix:
         yield Completion("@" + CLIPBOARD, -len(word), display=CLIPBOARD,
                          display_meta="Image from the desktop clipboard")
-    name = prefix.rpartition("/")[2]
+    # Windows takes either separator, and the file system ignores case.
+    name = re.split(r"[\\/]", prefix)[-1] if windows() else prefix.rpartition("/")[2]
     directory = prefix[:len(prefix) - len(name)]
     try:
         base = Path(directory).expanduser() if directory else Path()
@@ -40,9 +43,12 @@ def path_completions(word, root):
         return
     shown = 0
     for entry in entries:
-        if not entry.name.startswith(name) or (entry.name.startswith(".") and not name.startswith(".")):
+        matches = (entry.name.casefold().startswith(name.casefold()) if windows()
+                   else entry.name.startswith(name))
+        if not matches or (entry.name.startswith(".") and not name.startswith(".")):
             continue
-        if entry.name in SECRET_DIRS or any(Path(entry.name).match(p) for p in SECRET_NAMES):
+        if ((entry.name.casefold() if windows() else entry.name) in SECRET_DIRS
+                or any(Path(entry.name).match(p) for p in SECRET_NAMES)):
             continue
         try:
             folder = entry.is_dir()

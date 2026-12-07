@@ -1,6 +1,5 @@
 from contextlib import suppress
 from dataclasses import dataclass, field
-import fcntl
 from math import isfinite
 import os
 from pathlib import Path
@@ -10,6 +9,8 @@ import tomllib
 import tempfile
 
 import tomlkit
+
+from .compat import is_link, lock, open_flags, owned_privately, windows
 
 EFFORTS = ("default", "low", "medium", "high", "xhigh", "max")
 POLICIES = ("read", "ask", "edit", "full")
@@ -59,14 +60,21 @@ def setting_path(value, name):
 def private_dir(path):
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    if not stat.S_ISDIR(info.st_mode) or is_link(info) or not owned_privately(info):
         raise ValueError(f"Directory must be private and owned by the current user: {path}")
 
 
 def private_open(path, flags, mode="r"):
-    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    if windows():
+        # Windows has no O_NOFOLLOW, so refuse a symlink or junction before opening it.
+        try:
+            if is_link(os.lstat(path)):
+                raise ValueError(f"File must be private and owned by the current user: {path}")
+        except FileNotFoundError:
+            pass
+    fd = os.open(path, flags | open_flags(), 0o600)
     info = os.fstat(fd)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    if not stat.S_ISREG(info.st_mode) or not owned_privately(info):
         os.close(fd)
         raise ValueError(f"File must be private and owned by the current user: {path}")
     return os.fdopen(fd, mode, encoding="utf-8")
@@ -219,7 +227,7 @@ def load_config(paths):
 def save_setting(path, table, key, value):
     """Write one validated setting to config.toml, keeping comments and other entries."""
     with private_open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, "r+") as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX)
+        lock(guard)
         with private_open(path, os.O_RDONLY) as stream:
             document = tomlkit.parse(stream.read())
         section = document.get(table)

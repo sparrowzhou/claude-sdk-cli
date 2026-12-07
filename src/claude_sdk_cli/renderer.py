@@ -316,7 +316,7 @@ class Renderer:
             self.tool(block.get("id"), block.get("name", "?"), fields)
 
     def tool_detail(self, name, fields):
-        if name == "Bash":
+        if name in ("Bash", "PowerShell"):
             return fields.get("command", "")
         if name in ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit"):
             return fields.get("file_path") or fields.get("notebook_path") or ""
