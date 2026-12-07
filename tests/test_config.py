@@ -36,7 +36,7 @@ def test_project_settings_are_never_copied_and_mcp_must_be_trusted(paths, tmp_pa
     with project_plugin(config, project, paths.engine) as staging:
         from pathlib import Path
         root = Path(staging)
-        copied = (root / "skills/demo/SKILL.md").read_text()
+        copied = (root / "skills/demo/SKILL.md").read_text(encoding="utf-8")
         assert "中文说明" in copied
         assert "allowed-tools" not in copied
         assert not list(root.rglob("settings.json"))

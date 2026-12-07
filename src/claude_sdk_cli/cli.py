@@ -49,6 +49,10 @@ def arguments(argv):
 
 
 def doctor(paths):
+    if native_windows() and hasattr(sys.stdout, "reconfigure"):
+        # Piped output on Windows uses the ANSI code page, which may lack a character in
+        # a path; show a replacement instead of failing the check.
+        sys.stdout.reconfigure(errors="replace")
     print(f"Python {sys.version.split()[0]} · Claude Agent SDK {version('claude-agent-sdk')}")
     encoding = sys.stdout.encoding or "unknown"
     print(f"Terminal encoding: {encoding}")

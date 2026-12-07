@@ -129,8 +129,20 @@ function Write-ClaudeSdkCliPathStatus([string]$BinDir, [string]$CallerPath, [boo
     Write-Host "Until then, start it as $cli"
 }
 
+# Runs a native program and shows its output. Windows PowerShell 5.1 turns each line a
+# program writes to stderr into an error record, which stops the script when the caller
+# set $ErrorActionPreference to Stop, so stderr is shown as plain text instead. The
+# output is written with Write-Host, not to the pipeline, so it never becomes a
+# function's result, and a caller can still capture it with *>&1.
+function Invoke-ClaudeSdkCliNative([scriptblock]$Command) {
+    $ErrorActionPreference = 'Continue'
+    & $Command 2>&1 | ForEach-Object {
+        if ($_ -is [Management.Automation.ErrorRecord]) { Write-Host $_.Exception.Message } else { Write-Host "$_" }
+    }
+}
+
 function Invoke-ClaudeSdkCliChecked([string]$What, [scriptblock]$Command) {
-    & $Command
+    Invoke-ClaudeSdkCliNative $Command
     if ($LASTEXITCODE -ne 0) { throw "$What failed with exit code $LASTEXITCODE." }
 }
 
@@ -166,6 +178,9 @@ function Install-ClaudeSdkCli([string[]]$Arguments, [string]$ScriptPath) {
         }
         $index++
     }
+    # Cmdlet failures go to the catch below. Native programs run through
+    # Invoke-ClaudeSdkCliNative, which relaxes this for their stderr.
+    $ErrorActionPreference = 'Stop'
     try {
         if ($ref -and ($ref -notmatch '^[A-Za-z0-9._/-]+$' -or $ref.StartsWith('-') -or $ref.Contains('..'))) {
             throw "Invalid ref: $ref"
@@ -256,7 +271,12 @@ function Install-ClaudeSdkCli([string[]]$Arguments, [string]$ScriptPath) {
                 Invoke-ClaudeSdkCliChecked 'uv tool install' {
                     uv tool install --force --python $python --no-build-package claude-agent-sdk --constraints $constraints .
                 }
-                $binDir = (uv tool dir --bin | Select-Object -Last 1).Trim()
+                $binDir = & {
+                    $ErrorActionPreference = 'Continue'
+                    uv tool dir --bin 2>$null
+                } | Select-Object -Last 1
+                if ($LASTEXITCODE -ne 0 -or -not $binDir) { throw 'uv tool dir failed.' }
+                $binDir = "$binDir".Trim()
             } finally {
                 Pop-Location
             }
@@ -266,7 +286,7 @@ function Install-ClaudeSdkCli([string[]]$Arguments, [string]$ScriptPath) {
             $installerPath = $env:Path
             $env:Path = $callerPath
             try {
-                & $cli --doctor
+                Invoke-ClaudeSdkCliNative { & $cli --doctor }
             } finally {
                 $env:Path = $installerPath
             }
@@ -290,7 +310,8 @@ function Install-ClaudeSdkCli([string[]]$Arguments, [string]$ScriptPath) {
 # $PSCommandPath names this file only when it runs with -File or as .\install.ps1. Piped
 # into iex or run as a script block, it is empty or names the caller's own script.
 $ClaudeSdkCliScript = if ($PSCommandPath -and (Split-Path -Leaf $PSCommandPath) -eq 'install.ps1') { $PSCommandPath } else { $null }
-$ClaudeSdkCliStatus = Install-ClaudeSdkCli -Arguments @($args) -ScriptPath $ClaudeSdkCliScript
+# The status is the function's last output; anything before it would only be stray text.
+$ClaudeSdkCliStatus = [int](Install-ClaudeSdkCli -Arguments @($args) -ScriptPath $ClaudeSdkCliScript | Select-Object -Last 1)
 if ($ClaudeSdkCliScript) {
     exit $ClaudeSdkCliStatus
 }

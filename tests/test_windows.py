@@ -176,3 +176,33 @@ def test_windows_shell_commands_cannot_reach_protected_paths(paths, tmp_path):
     ):
         decision = policy.decide(name, {"command": command})
         assert decision.action == "ask" and decision.scope is None, command
+
+
+@windows_only
+def test_native_windows_offers_shells_mcp_and_skills_behind_approval(paths, tmp_path):
+    from types import SimpleNamespace
+
+    from claude_sdk_cli import agent as module
+    from claude_sdk_cli.config import Config
+    from claude_sdk_cli.renderer import Renderer
+    from claude_sdk_cli.usage import Usage
+    from conftest import DUMMY_KEY
+
+    config = Config(
+        mcp={"offline": {"trusted": True, "command": sys.executable}},
+        project_skills={str(tmp_path): ["example"]},
+    )
+    agent = module.Agent(
+        config, paths, tmp_path, DUMMY_KEY, "test", "/unused", Renderer(config),
+        SimpleNamespace(), Usage(paths.data / "usage.jsonl", False),
+    )
+    agent.plugin = SimpleNamespace(name="/unused-plugin")
+
+    options = agent.options(resume=False)
+
+    assert options.env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"
+    assert {"Bash", "PowerShell", "Skill"} <= set(options.tools)
+    assert not options.sandbox
+    assert "offline" in options.mcp_servers and options.plugins
+    for name in ("Bash", "PowerShell"):
+        assert agent.permission.decide(name, {"command": "git status"}).action == "ask"

@@ -1,6 +1,7 @@
 import asyncio
 import os
 from pathlib import Path
+import re
 import sys
 
 from claude_agent_sdk import ToolPermissionContext
@@ -98,6 +99,8 @@ def test_bash_protected_paths_are_matched_as_paths(paths, tmp_path):
         "cat x#;cat /proc/self/environ",
         f"ls {paths.config}",
     ):
+        if sys.platform == "win32" and re.search(r"/(proc|sys|dev)/", command):
+            continue  # Windows has no /proc, /sys or /dev to protect.
         assert policy.decide("Bash", {"command": command}).action == "deny", command
 
 
@@ -167,6 +170,8 @@ def test_always_allow_bash_covers_the_approved_programs_only(paths, tmp_path):
             "pytest; rm -rf build", "sudo pytest", "pytest ~/.ssh/id_rsa", "git status /proc/self/environ",
             "pytest $ANTHROPIC_API_KEY", "pytest x#;cat /proc/self/environ",
         ):
+            if sys.platform == "win32" and "/proc/" in command:
+                continue  # Windows has no /proc to protect.
             assert policy.decide("Bash", {"command": command}).action == "deny", command
         assert policy.decide("Bash", {"command": "pytest", "dangerouslyDisableSandbox": True}).action == "deny"
         assert policy.decide("Bash", {"command": "pytest", "run_in_background": True}).action == "deny"
@@ -382,6 +387,7 @@ def test_heredoc_split_only_frees_quoted_data_bodies():
     assert data == ["\tprint(1)"] and shell.endswith("echo ok")
 
 
+@posix_only
 def test_full_mode_bash_runs_long_heredocs_and_keeps_real_blocks(paths, tmp_path):
     root = tmp_path / "project"
     root.mkdir()

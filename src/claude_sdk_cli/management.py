@@ -1,6 +1,7 @@
 """Local project skill and private MCP configuration commands."""
 from contextlib import contextmanager, suppress
 from dataclasses import replace
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -113,7 +114,8 @@ def windows_skill_directory(root, name, create):
             yield None
             return
         if not stat.S_ISDIR(info.st_mode) or is_link(info):
-            raise ValueError(f"Expected a directory, not a link: {directory}")
+            # OSError like O_NOFOLLOW on POSIX, so both platforms report a link the same way.
+            raise OSError(errno.ELOOP, "Expected a directory, not a link", str(directory))
     # A directory can't be locked on Windows; lock a per-user file named after it instead.
     digest = hashlib.sha256(str(directory).casefold().encode()).hexdigest()[:32]
     guard_path = Path(tempfile.gettempdir()) / f"claude-sdk-skill-{digest}.lock"
@@ -128,7 +130,7 @@ def skill_file(directory):
         path = directory / "SKILL.md"
         try:
             if is_link(path.lstat()):
-                raise ValueError("Expected a regular SKILL.md of at most 128 KiB.")
+                raise OSError(errno.ELOOP, "Expected a regular SKILL.md, not a link", str(path))
             return os.open(path, os.O_RDONLY | open_flags())
         except FileNotFoundError:
             return None

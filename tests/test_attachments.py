@@ -25,7 +25,7 @@ def project(tmp_path):
     (root / "src/b.py").write_text("print('b')\n")
     (root / "src/pkg/c.py").write_text("print('c')\n")
     (root / "src/.hidden.py").write_text("hidden\n")
-    (root / "docs/说明.md").write_text("# 说明\n")
+    (root / "docs/说明.md").write_text("# 说明\n", encoding="utf-8")
     (root / "shot.png").write_bytes(PNG)
     return root
 
