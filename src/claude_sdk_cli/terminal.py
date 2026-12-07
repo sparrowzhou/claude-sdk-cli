@@ -6,13 +6,14 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.application import run_in_terminal
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.enums import DEFAULT_BUFFER
-from prompt_toolkit.history import FileHistory, InMemoryHistory
+from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.output import ColorDepth
 from prompt_toolkit.patch_stdout import patch_stdout
 
 from .attachments import CLIPBOARD, GLOB_CHARS, human_size
-from .commands import CHOICES, FILTER_COMMANDS, FILTERS, HELP, enter_hint, matching_names
+from .commands import CHOICES, FILTER_COMMANDS, FILTERS, HELP, SETTING_SECTIONS, enter_hint, matching_names
+from . import settings
 from .config import private_open
 from .permissions import SECRET_DIRS, SECRET_NAMES
 from .session import session_description, session_title
@@ -98,6 +99,21 @@ class Commands(Completer):
                 return Completion(separator + value, -len(argument), display=display, display_meta=description)
             return Completion(display, -len(text), display=display, display_meta=description)
 
+        if command in SETTING_SECTIONS:
+            words = argument.split()
+            current = "" if not argument or argument[-1].isspace() else words.pop()
+            pairs = settings.options(words, SETTING_SECTIONS[command])
+            if command == "/permissions" and not words:
+                pairs = [*CHOICES[command].items(), *pairs]
+            for value, description in pairs:
+                if not value.startswith(current.lower()):
+                    continue
+                full = " ".join([command, *words, value])
+                if command == token:
+                    yield Completion(separator + value, -len(current), display=full, display_meta=description)
+                else:
+                    yield Completion(full, -len(text), display=full, display_meta=description)
+            return
         choices = CHOICES.get(command)
         if command == "/resume":
             sessions = self.sessions()
@@ -121,11 +137,27 @@ class Commands(Completer):
 
 
 class SafeHistory(FileHistory):
-    def __init__(self, path, clean):
-        with private_open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, "a"):
-            pass
+    """Input history that is read from and saved to a private file only while enabled."""
+
+    def __init__(self, path, clean, enabled=True):
         self.clean = clean
+        self.enabled = enabled
         super().__init__(str(path))
+        if enabled:
+            self.create()
+
+    def create(self):
+        with private_open(self.filename, os.O_WRONLY | os.O_CREAT | os.O_APPEND, "a"):
+            pass
+
+    def load_history_strings(self):
+        if self.enabled:
+            yield from super().load_history_strings()
+
+    def store_string(self, string):
+        if self.enabled:
+            self.create()
+            super().store_string(string)
 
     def append_string(self, string):
         super().append_string(self.clean(string))
@@ -137,10 +169,12 @@ class Terminal:
         self.interactive = sys.stdin.isatty() and sys.stdout.isatty()
         self.prompt = None
         self.approval_prompt = None
+        self.history = None
+        self.commands = None
         if not self.interactive:
             return
         keys = KeyBindings()
-        commands = Commands(sessions, root)
+        commands = self.commands = Commands(sessions, root)
 
         def show_candidates(event, *, complete):
             buffer = event.current_buffer
@@ -211,10 +245,24 @@ class Terminal:
                 event.app.exit(exception=EOFError())
 
         depth = None if config.color else ColorDepth.DEPTH_1_BIT
-        history = SafeHistory(path, renderer.clean) if config.history else InMemoryHistory()
+        history = self.history = SafeHistory(path, renderer.clean, config.history)
         self.prompt = PromptSession(multiline=True, history=history, key_bindings=keys,
                                     color_depth=depth, prompt_continuation="  ")
         self.approval_prompt = PromptSession(color_depth=depth)
+
+    def set_color(self, enabled):
+        depth = None if enabled else ColorDepth.DEPTH_1_BIT
+        for session in (self.prompt, self.approval_prompt):
+            if session is not None:
+                session.color_depth = depth
+
+    def set_history(self, enabled):
+        if self.history is not None:
+            self.history.enabled = enabled
+
+    def set_root(self, root):
+        if self.commands is not None:
+            self.commands.root = root
 
     async def read(self):
         if self.prompt:

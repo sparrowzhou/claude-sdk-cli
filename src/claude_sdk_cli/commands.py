@@ -2,6 +2,7 @@ import re
 
 from .config import EFFORTS, MODELS, POLICIES, budget_value, model_name
 from .session import session_description, session_title
+from . import settings
 
 HELP = {
     "/help": "Show commands and keyboard shortcuts",
@@ -13,10 +14,11 @@ HELP = {
     "/branch": "Branch the current conversation into a new session",
     "/sessions": "List sessions for this project",
     "/resume": "List sessions or resume by number, title, or UUID",
-    "/status": "Show the running configuration",
+    "/status": "Show the running configuration; /status SETTING VALUE [save] changes it",
     "/usage": "Show the activity calendar, session tokens and costs",
     "/budget": "Show or change the connection budget",
-    "/permissions": "Show or change the tool approval policy",
+    "/permissions": "Show or change the tool approval policy and sandbox settings",
+    "/config": "List settings, or change one: /config SETTING VALUE [save]",
     "/context": "Show context window usage",
     "/compact": "Summarize conversation context with an optional focus",
     "/clear": "Clear the screen",
@@ -56,7 +58,10 @@ FILTERS = {
 }
 FILTER_COMMANDS = frozenset({
     "/help", "/status", "/usage", "/sessions", "/resume", "/model", "/effort", "/permissions", "/budget",
+    "/config",
 })
+# Commands whose arguments can name a setting from the /status section of the same name.
+SETTING_SECTIONS = {"/config": None, "/status": "status", "/permissions": "permissions"}
 TEXT_COMMANDS = frozenset({"/commit", "/new", "/resume", "/plan", "/compact", "/branch"})
 DEFAULT_ACTIONS = {
     "/model": "Show the current model",
@@ -65,7 +70,22 @@ DEFAULT_ACTIONS = {
     "/resume": "List sessions for this project",
     "/budget": "Show the current connection budget",
     "/permissions": "Show the current tool approval policy",
+    "/config": "List settings and where they are saved",
 }
+
+
+def setting_arguments(command, value):
+    """Return /config arguments for a settings change, or None for the command's own forms."""
+    if command == "/config":
+        return value
+    words = value.split()
+    if command == "/permissions":
+        policies = matching_names(words[0], dict.fromkeys(POLICIES))
+        if len(policies) == 1 and len(words) == 1:
+            return None
+        if len(policies) == 1 and len(words) == 2 and words[1].lower() == settings.SAVE:
+            return f"permissions policy {policies[0]} {settings.SAVE}"
+    return f"{SETTING_SECTIONS[command]} {value}"
 
 
 def matching_names(prefix, choices):
@@ -108,6 +128,10 @@ def parse_command(text):
     if command in ("/commit", "/rollback"):
         if not value or (command == "/rollback" and len(value.split()) != 1):
             raise ValueError(HELP[command])
+    elif value and command in SETTING_SECTIONS and setting_arguments(command, value) is not None:
+        value = setting_arguments(command, value)
+        command = "/config"
+        settings.parse(value)
     elif command in ("/skills", "/mcp"):
         parts = (value or "list").split()
         action = expand_name(parts[0], CHOICES[command], "action")
@@ -141,6 +165,11 @@ def enter_hint(text):
         return None
     if output_filter:
         return "Show filtered output"
+    if command == "/config" and value is not None:
+        setting, parsed, save = settings.parse(value)
+        if parsed is None:
+            return f"Show {setting.key}"
+        return f"Set {setting.key}" + (" and save it to config.toml" if save else " for this run")
     if value is None:
         return DEFAULT_ACTIONS.get(command, HELP[command])
     return CHOICES.get(command, {}).get(value, HELP[command])
@@ -218,6 +247,8 @@ async def dispatch(text, agent, terminal):
             line("Use /resume with a number, title, or UUID.")
     elif command == "/status":
         line(agent.running_config())
+    elif command == "/config":
+        await settings.run(agent, value, line)
     elif command == "/usage":
         from claude_agent_sdk import list_sessions
         titles = {info.session_id: session_title(info) for info in list_sessions()}
