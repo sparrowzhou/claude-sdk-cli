@@ -343,6 +343,20 @@ class Permissions:
         self.skills = set()
         self.servers = set()
         self.temp_alias = sandbox_temp_alias()
+        self.protect(paths)
+        if self.windows:
+            self.system_write_roots = tuple(
+                windows_environment_path(name, default).resolve()
+                for name, default in WINDOWS_SYSTEM_WRITE_ROOTS)
+        else:
+            self.system_write_roots = SYSTEM_WRITE_ROOTS + (MACOS_SYSTEM_WRITE_ROOTS if self.macos else ())
+
+    def fold(self, text):
+        """Names compare without case on Windows, where the file system ignores it."""
+        return text.casefold() if self.windows else text
+
+    def protect(self, paths):
+        """Block the client's own files, wherever --config or [prompt] put them."""
         home = Path.home()
         if self.windows:
             # /proc, /sys and /dev would only name folders on the current drive there.
@@ -355,23 +369,15 @@ class Permissions:
             )
         else:
             platform = (Path("/proc"), Path("/sys"), Path("/dev"))
-        self.protected = tuple(p.resolve() for p in (
+        own_files = (paths.config_file, paths.system_prompt)
+        self.protected = tuple(dict.fromkeys(p.resolve() for p in (
             paths.config, paths.data, paths.state, home / ".claude",
             home / ".config/gcloud", home / ".local/share/keyrings",
             *platform,
             *(home / name for name in HOME_CREDENTIALS),
             *(home / name for name in (MACOS_HOME_CREDENTIALS if self.macos else ())),
-        ))
-        if self.windows:
-            self.system_write_roots = tuple(
-                windows_environment_path(name, default).resolve()
-                for name, default in WINDOWS_SYSTEM_WRITE_ROOTS)
-        else:
-            self.system_write_roots = SYSTEM_WRITE_ROOTS + (MACOS_SYSTEM_WRITE_ROOTS if self.macos else ())
-
-    def fold(self, text):
-        """Names compare without case on Windows, where the file system ignores it."""
-        return text.casefold() if self.windows else text
+            *own_files, *(path.with_suffix(".lock") for path in own_files),
+        )))
 
     def sensitive(self, path):
         return (
@@ -514,9 +520,12 @@ class Permissions:
         patterns += [f"**/{p}/**" for p in SECRET_DIRS]
         if self.windows:
             # Claude Code matches Windows paths as /c/Users/x; "//" makes the rule absolute.
-            patterns += [f"/{rule}/**" for rule in map(windows_rule_path, self.protected) if rule]
+            rules = [(rule, p) for p in self.protected if (rule := windows_rule_path(p))]
         else:
-            patterns += [f"/{p}/**" for p in self.protected]
+            rules = [(str(p), p) for p in self.protected]
+        patterns += [f"/{rule}/**" for rule, _ in rules]
+        # Single files, such as a config file chosen with --config, need an exact rule too.
+        patterns += [f"/{rule}" for rule, p in rules if not p.is_dir()]
         return [
             f"{tool}({pattern})"
             for tool in ("Read", "Edit")

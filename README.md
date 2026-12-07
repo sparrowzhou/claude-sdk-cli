@@ -142,11 +142,14 @@ claude-sdk-cli --version
 claude-sdk-cli --model sonnet
 claude-sdk-cli --model opus --effort max
 claude-sdk-cli --cwd ~/projects/my-project --no-color
+claude-sdk-cli --config ~/work/claude-sdk.toml --api-key-source file
 ```
+
+`--cwd` picks the project for one launch; without it the client uses `[general] project_dir`, or the current directory when that is empty. `--config PATH` (or the `CLAUDE_SDK_CONFIG` variable) reads and saves settings in another file instead of `~/.config/claude-sdk/config.toml`. `--api-key-source` overrides `[auth] api_key_source` for one launch.
 
 ### API key
 
-Create an API key in the Claude Console organization linked to your subscription credits. The client checks `CLAUDE_SDK_API_KEY` first, then its saved key file. If neither is configured, it prompts for the key and asks whether to save it. The key is visible while you type it. Paste the key itself at the prompt, without shell syntax or quotes. Noninteractive startup requires a configured key.
+Create an API key in the Claude Console organization linked to your subscription credits. By default (`[auth] api_key_source = "auto"`) the client checks `CLAUDE_SDK_API_KEY` first, then its saved key file. Set `api_key_source = "environment"` to use only the variable, or `"file"` to ignore the variable and use only the saved file. If neither is configured, it prompts for the key and asks whether to save it. The key is visible while you type it. Paste the key itself at the prompt, without shell syntax or quotes. Noninteractive startup requires a configured key.
 
 | Default XDG path | Purpose |
 |---|---|
@@ -176,13 +179,19 @@ claude-sdk-cli --uninstall
 
 On Windows `--update` downloads `install.ps1` instead. Windows can't replace or delete a program while it runs, so the installer, or `uv tool uninstall` for `--uninstall`, opens in a new window and finishes once the client has exited. `--uninstall` on Windows deletes the saved data you chose to delete right away.
 
-`--uninstall` asks before it removes the client. It then lists the XDG directories above and asks separately whether to delete them, which removes your settings, saved API key file, sessions, input history, and usage records. Answer no to keep them for a later reinstall. Add `--purge` to delete them as part of the first confirmation. In scripts, `--yes` skips the questions and keeps your data unless `--purge` is also given. uv and the Python it installed stay in place for other tools.
+`--uninstall` asks before it removes the client. It then lists the XDG directories above and asks separately whether to delete them, which removes your settings, saved API key file, sessions, input history, and usage records. Answer no to keep them for a later reinstall. A config file you chose with `--config` or `CLAUDE_SDK_CONFIG` outside these directories is left in place. Add `--purge` to delete them as part of the first confirmation. In scripts, `--yes` skips the questions and keeps your data unless `--purge` is also given. uv and the Python it installed stay in place for other tools.
 
 ## Configuration
 
-The client creates `config.toml` on first use. Edit the file to change startup defaults. Startup flags apply to one launch. The interactive `/model`, `/effort`, `/permissions` and `/budget` commands apply to the running client. The prompt editor saves your custom instructions, the Skills editor saves project files, and the MCP editor saves server definitions. Those edits persist across launches.
+The client creates `config.toml` on first use. Edit the file to change startup defaults. Startup flags apply to one launch. The prompt editor saves your custom instructions, the Skills editor saves project files, and the MCP editor saves server definitions. Those edits persist across launches.
 
 ```toml
+[general]
+project_dir = ""            # empty: the directory you start the client in
+
+[auth]
+api_key_source = "auto"     # auto, environment, or file
+
 [model]
 name = "opus"
 effort = "high"
@@ -192,7 +201,8 @@ permission_policy = "ask"
 max_budget_usd = 5.0
 streaming = true
 load_project_settings = false
-sandbox = "auto"
+sandbox = "auto"            # auto, required, or off
+subprocess_isolation = true # false turns off Bash, skills, and MCP
 
 [ui]
 color = true
@@ -200,10 +210,38 @@ markdown = true
 show_tool_calls = true
 show_usage = true
 
+[prompt]
+custom_prompt_file = ""     # empty: ~/.config/claude-sdk/system_prompt.md
+
 [history]
 enabled = true
 persist_usage = true
 ```
+
+### Changing settings while the client runs
+
+Every setting that `/status` shows can be changed from the prompt. `/config` lists them with their current values and the `config.toml` entry each one is saved in. Change one with `/config SETTING VALUE`, which applies to the running client only, or add `save` to also write it to `config.toml` (comments and other entries stay as they are). The setting names are the ones `/status` prints, and `/status` and `/permissions` accept the settings of their own section directly:
+
+```text
+/status color off             # this run only
+/status markdown off save     # this run, and saved for next time
+/permissions sandbox required save
+/permissions full save        # same as /config policy full save
+/config budget max-usd 10 save
+/config project ~/projects/other
+/config custom-prompt-file default save
+```
+
+Tab completes setting names, values, and `save`. Notes on some settings:
+
+- `project` closes the current session and continues in the new directory with a new session. `default` means the directory you started the client in.
+- `api-key-source` applies at launch, so it must be saved: `/status api-key-source file save` takes effect the next time you start the client.
+- `sandbox` and `bash-sandbox` set the same option. `bash-sandbox on` means `required`. `sandbox required` fails when isolation is unavailable. With the sandbox off, every Bash command asks first, also in `full` mode.
+- `subprocess-isolation off` turns off Bash, skills, and MCP. `on` uses isolation only where it is available; it can't be forced on.
+- `custom-prompt-file` can't point at the API key file or a credential or protected location, because its text is sent to the model. Like `config.toml`, the chosen file is protected from the agent's file tools and the Bash sandbox, wherever it is.
+- `color on` has no effect while `NO_COLOR` or `--no-color` is set.
+
+These entries are shown but not set with `/config`: `config-file` is chosen at launch with `--config` or `CLAUDE_SDK_CONFIG`; `sdk-auth-source` is what the SDK reports after connecting (the client only accepts its own API key); `resolved-model` is the ID the API used for `name`; `mode` is set by `/plan`; `scope` and `preset` are fixed by the SDK; `session-id` changes with `/resume`, `/new`, and `/branch`; and skills and MCP servers are managed with `/skills` and `/mcp`, which already save.
 
 ## Keyboard and command reference
 
@@ -224,10 +262,11 @@ The terminal supports Unicode input and multiline paste. Rich renders streaming 
 | `/branch [TITLE]` | Copy the current conversation into a new session |
 | `/sessions` | List numbered sessions for this project |
 | `/resume [NUMBER, TITLE, or UUID]` | List sessions or resume the selected session |
-| `/status` | Show the running configuration, grouped by command |
+| `/status [SETTING VALUE [save]]` | Show the running configuration, grouped by command, or change a `status` setting |
+| `/config [SETTING [VALUE] [save]]` | List settings and where they are saved, or change one; `save` also writes `config.toml` |
 | `/usage` | Show the 12-month activity calendar, lifetime and per-session tokens, and costs |
 | `/budget [USD]` | Show or change the connection budget |
-| `/permissions [read, ask, edit, or full]` | Show or change the tool approval policy |
+| `/permissions [read, ask, edit, or full] [save]`, `/permissions SETTING VALUE [save]` | Show or change the tool approval policy and sandbox settings |
 | `/context` | Show context usage through the SDK, which may send token-counting requests |
 | `/compact [FOCUS]` | Summarize prior messages in the current session through the SDK |
 | `/commit MESSAGE` | Preview staged Git changes and confirm a local commit |
@@ -267,7 +306,7 @@ Use `/new Database migration` to name a new session. The title is saved with the
 
 Use unique prefixes for commands and fixed arguments. For example, `/sta` runs `/status` and `/mo son` selects Sonnet. If a prefix is ambiguous, the CLI lists the matches. The `<cr>` row in contextual help describes what Enter will do at the current input.
 
-`/status` shows the active configuration in command sections separated by `!`. Filter local listings with `| include REGEX` or `| exclude REGEX`. For example, `/status | include ^model$|name` shows the model section heading and its name, and `/sessions | include Release` preserves the original session numbers. The expressions are case-sensitive. Filters work on `/status`, `/sessions`, `/resume` without a selector, `/help`, `/usage`, and the read-only forms of `/model`, `/effort`, `/permissions`, and `/budget`.
+`/status` shows the active configuration in command sections separated by `!`. Filter local listings with `| include REGEX` or `| exclude REGEX`. For example, `/status | include ^model$|name` shows the model section heading and its name, and `/sessions | include Release` preserves the original session numbers. The expressions are case-sensitive. Filters work on `/status`, `/config`, `/sessions`, `/resume` without a selector, `/help`, `/usage`, and the read-only forms of `/model`, `/effort`, `/permissions`, and `/budget`.
 
 ### Custom system prompt
 
@@ -289,7 +328,7 @@ To undo a commit, use `/rollback HEAD` or supply its hash. The client shows the 
   - a file in the Bash sandbox's temp directory (`$TMPDIR`, `/tmp/claude-<uid>`) covers every file in it, so scripts the agent writes there ask once.
 
   Session approvals survive `/permissions` changes, `/plan` and reconnects, carry over to `/branch`, and are restored by `/resume`; `/new` starts with none. The safety checks below still run first, so an approval never unlocks protected files, `.git`, high-risk commands or sandbox bypasses, and changes to `CLAUDE.md`, `.claude/` and `.mcp.json` ask every time.
-- `full` automatically approves ordinary project edits, sandboxed Bash commands passing the policy checks, enabled project skills, and calls to trusted MCP servers. Trusted servers may modify external data. While the Bash sandbox is on, file tools also get what sandboxed Bash already has: reads outside the project (a Glob or Grep whose tree holds protected files still asks) and edits in the sandbox's temp directory. Edits elsewhere outside the project still ask. Protected file rules and isolation requirements still apply. Select it for this run with `/permissions full`.
+- `full` automatically approves ordinary project edits, sandboxed Bash commands passing the policy checks, enabled project skills, and calls to trusted MCP servers. Trusted servers may modify external data. While the Bash sandbox is on, file tools also get what sandboxed Bash already has: reads outside the project (a Glob or Grep whose tree holds protected files still asks) and edits in the sandbox's temp directory. Edits elsewhere outside the project still ask. Protected file rules and isolation requirements still apply. Select it for this run with `/permissions full`, or keep it with `/permissions full save`.
 - `edit` allows validated project edits. Changes to project tool settings, access outside the project, and Bash still require approval.
 - On native Windows there is no sandbox. Claude Code runs commands through its Bash tool in Git Bash, or its PowerShell tool, and the client checks both the same way. Every command asks for approval in every mode except `read`, which denies it, and `a` is not offered because an earlier approval says nothing about the next command. Enabled skills and trusted MCP tools ask too, also in `full` mode. The client still denies commands that name protected paths, including `%USERPROFILE%`, `$env:APPDATA` and Git Bash `/c/...` spellings, and refuses Windows commands that raise privileges, change access control or system settings, delete recursively, or run encoded PowerShell. The SDK still scrubs credentials from the environment of Bash, hooks, and stdio MCP servers. Without a sandbox, an approved command can read and change anything your Windows account can, so read each one before you approve it.
 

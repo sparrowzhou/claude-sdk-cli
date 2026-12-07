@@ -31,7 +31,7 @@ def read_settings(path):
 
 
 def save_settings(agent, command, action, name, original=None, spec=None):
-    path = agent.paths.config / "config.toml"
+    path = agent.paths.config_file
     with private_open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, "r+") as guard:
         lock(guard)
         doc = read_settings(path)
@@ -186,7 +186,7 @@ def save_skill(root, name, original, content):
 
 
 async def manage(agent, command, action, name=None):
-    path = agent.paths.config / "config.toml"
+    path = agent.paths.config_file
     settings = read_settings(path).unwrap()
     skill = command == "/skills"
     entries = settings.get("mcp", {})
