@@ -99,7 +99,7 @@ def test_bash_protected_paths_are_matched_as_paths(paths, tmp_path):
         "cat x#;cat /proc/self/environ",
         f"ls {paths.config}",
     ):
-        if sys.platform == "win32" and re.search(r"proc|/sys/|/dev/", command):
+        if sys.platform == "win32" and re.search(r"/(proc|sys|dev)/", command.replace('"', "")):
             continue  # Windows has no /proc, /sys or /dev to protect.
         assert policy.decide("Bash", {"command": command}).action == "deny", command
 

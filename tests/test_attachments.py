@@ -21,7 +21,7 @@ def project(tmp_path):
     root = tmp_path / "project"
     (root / "src/pkg").mkdir(parents=True)
     (root / "docs").mkdir()
-    (root / "src/a.py").write_text("print('a')\n")
+    (root / "src/a.py").write_text("print('a')\n", newline="\n")
     (root / "src/b.py").write_text("print('b')\n")
     (root / "src/pkg/c.py").write_text("print('c')\n")
     (root / "src/.hidden.py").write_text("hidden\n")
