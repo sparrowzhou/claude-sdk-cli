@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 from .compat import windows
+from .permissions import windows_path_problem
 from .renderer import API_KEY
 
 MAX_FILES = 20
@@ -126,7 +127,8 @@ def has_glob(value):
 
 
 def label(path, root):
-    return str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
+    """The name shown and sent for a file: relative with forward slashes inside the project."""
+    return path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path)
 
 
 def git_ignored(root, names):
@@ -238,7 +240,11 @@ class Expander:
 
     def reference(self, candidates, expansion):
         candidates = [value for value in candidates if value]
-        for value in candidates:
+        for index, value in enumerate(candidates):
+            # Windows drops a trailing dot, so "@notes.md." at the end of a sentence would
+            # open notes.md under a name the policy refuses; try it without the dot instead.
+            if windows() and index < len(candidates) - 1 and windows_path_problem(value):
+                continue
             if value == CLIPBOARD:
                 data = clipboard_image()
                 if len(data) > MAX_IMAGE:
@@ -278,6 +284,7 @@ class Expander:
             raise ValueError(f"@{pattern}: {decision.reason}")
         names = []
         for name in glob.iglob(pattern, root_dir=self.root, recursive=True):
+            name = name.replace(os.sep, "/")
             if (self.root / name).is_file():
                 names.append(name)
                 if len(names) > MAX_MATCHES:
