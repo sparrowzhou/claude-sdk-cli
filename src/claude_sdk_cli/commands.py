@@ -71,6 +71,7 @@ DEFAULT_ACTIONS = {
     "/budget": "Show the current connection budget",
     "/permissions": "Show the current tool approval policy",
     "/config": "List settings and where they are saved",
+    "/status": "Show the running configuration",
 }
 
 
