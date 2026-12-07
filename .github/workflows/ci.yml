@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v5
 
@@ -111,3 +111,49 @@ jobs:
           "$cli" --version
           "$cli" --doctor | tee doctor.txt
           grep -q 'Linux subprocess isolation: available' doctor.txt
+
+  install-windows:
+    name: One-line install (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      REF: ${{ github.event.pull_request.head.sha || github.sha }}
+    defaults:
+      run:
+        # Windows PowerShell 5.1, the shell every Windows 10 and 11 PC has.
+        shell: powershell
+    steps:
+      # Same path as `irm .../install.ps1 | iex`: the script arrives as text, is run by
+      # iex, downloads this commit's source archive from GitHub, and fetches uv if the
+      # runner has none. ~/.local/bin is not on PATH, so the installer must say so.
+      - name: Install with irm and iex at this commit
+        run: |
+          $bin = Join-Path $HOME '.local\bin'
+          $env:Path = (($env:Path -split ';') | Where-Object { $_.TrimEnd('\') -ne $bin }) -join ';'
+          $env:CLAUDE_SDK_CLI_REF = $env:REF
+          irm "https://raw.githubusercontent.com/${{ github.repository }}/$env:REF/install.ps1" | iex *>&1 | Tee-Object -FilePath install.log
+          if ($LASTEXITCODE -ne 0) { throw "The installer failed with exit code $LASTEXITCODE." }
+          foreach ($expected in @('which is not on your PATH', '--update-path', 'Command on PATH: not found')) {
+            if (-not (Select-String -Path install.log -SimpleMatch $expected -Quiet)) { throw "Missing from the installer output: $expected" }
+          }
+
+      - name: Fix PATH for new terminals with --update-path
+        run: |
+          $bin = Join-Path $HOME '.local\bin'
+          $env:Path = (($env:Path -split ';') | Where-Object { $_.TrimEnd('\') -ne $bin }) -join ';'
+          & ([scriptblock]::Create((irm "https://raw.githubusercontent.com/${{ github.repository }}/$env:REF/install.ps1"))) --ref $env:REF --update-path *>&1 | Tee-Object -FilePath update.log
+          if ($LASTEXITCODE -ne 0) { throw "The installer failed with exit code $LASTEXITCODE." }
+          if (-not (Select-String -Path update.log -SimpleMatch 'to your user PATH' -Quiet)) { throw 'The user PATH was not updated.' }
+          $user = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') }
+          if ($user -notcontains $bin) { throw "$bin is not on the user PATH: $user" }
+
+      - name: Check the installed client
+        run: |
+          $cli = Join-Path $HOME '.local\bin\claude-sdk-cli.exe'
+          & $cli --version
+          if ($LASTEXITCODE -ne 0) { throw '--version failed.' }
+          & $cli --doctor | Tee-Object -FilePath doctor.txt
+          if ($LASTEXITCODE -ne 0) { throw '--doctor failed.' }
+          foreach ($expected in @('Native Windows has no sandbox', 'SDK engine:', 'claude.exe')) {
+            if (-not (Select-String -Path doctor.txt -SimpleMatch $expected -Quiet)) { throw "Missing from --doctor: $expected" }
+          }

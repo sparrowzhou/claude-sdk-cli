@@ -36,7 +36,14 @@ def macos():
     return sys.platform == "darwin"
 
 
+def native_windows():
+    return sys.platform == "win32"
+
+
 def sandbox_available():
+    # Claude Code has no sandbox on native Windows; WSL 2 runs the Linux one.
+    if native_windows():
+        return False
     return seatbelt_available() if macos() else bubblewrap_available()
 
 
@@ -71,6 +78,8 @@ def seatbelt_available():
 
 
 def sandbox_requirements():
+    if native_windows():
+        return "Linux or macOS; native Windows has no sandbox, so run the client in WSL 2 for one"
     if macos():
         return "macOS sandbox-exec (Seatbelt), which is unavailable when the client already runs inside another sandbox"
     return "bubblewrap, socat, and unprivileged user and network namespaces"
@@ -119,18 +128,23 @@ class Agent:
         self.approval_lock = asyncio.Lock()
         self.engine_errors = deque(maxlen=3)
         self.subprocess_isolated = sandbox_available()
+        # Native Windows has no sandbox, like Claude Code itself there. Bash, PowerShell,
+        # skills and MCP stay available, but every call asks, also in full mode.
+        self.native_windows = native_windows()
+        self.external_tools_available = self.subprocess_isolated or self.native_windows
         self.sandbox_supported = config.sandbox != "off" and self.subprocess_isolated
         if config.sandbox == "required" and not self.sandbox_supported:
             raise ValueError(f"The sandbox requires {sandbox_requirements()}.")
         self.permission = Permissions(
             root, paths, config.permissions, self.approve, render.tool,
-            subprocess_isolated=self.subprocess_isolated,
+            subprocess_isolated=self.subprocess_isolated, unsandboxed=self.native_windows,
         )
         self.mcp = configured_mcp(config)
 
     def options(self, resume):
         read_only = self.config.permissions == "read"
-        external_tools = self.subprocess_isolated and not read_only
+        external_tools = self.external_tools_available and not read_only
+        shells = ("Bash", "PowerShell") if self.native_windows else ("Bash",)
         tools = list(READ_TOOLS)
         denied = []
         if read_only:
@@ -142,11 +156,11 @@ class Agent:
         self.permission.servers = set(self.mcp) if external_tools else set()
         self.permission.skills = set(skills)
         if external_tools:
-            tools.append("Bash")
+            tools.extend(shells)
             if skills:
                 tools.append("Skill")
         else:
-            denied.extend(("Bash", "Skill"))
+            denied.extend((*shells, "Skill"))
         sandbox = None
         if self.sandbox_supported:
             protected = [path for path in self.permission.protected
@@ -166,7 +180,7 @@ class Agent:
                                         self.config.load_project_settings),
             cwd=self.root, cli_path=self.engine, model=self.config.model,
             effort=None if self.config.effort == "default" else self.config.effort,
-            env=engine_env(self.paths, self.key, scrub_subprocess_env=self.subprocess_isolated),
+            env=engine_env(self.paths, self.key, scrub_subprocess_env=self.external_tools_available),
             setting_sources=[], strict_mcp_config=True,
             settings=json.dumps({
                 "permissions": {"deny": self.permission.rules(), "disableBypassPermissionsMode": "disable"},
@@ -204,7 +218,10 @@ class Agent:
             f"Budget: ${self.config.budget:g} per connection | "
             f"Bash sandbox: {'on' if self.sandbox_supported else 'off'}"
         )
-        if not self.subprocess_isolated:
+        if self.native_windows:
+            self.render.line("Native Windows has no sandbox: Bash, PowerShell, skills, and MCP run "
+                             "with your access, so each call asks, also in full mode.", "yellow")
+        elif not self.subprocess_isolated:
             self.render.line("Bash, skills, and MCP are disabled because subprocess isolation is unavailable.", "yellow")
 
     def show_history(self):
@@ -280,7 +297,7 @@ class Agent:
         self.engine_errors.clear()
         if self.identifier is None:
             self.claim(str(uuid4()), False)
-        if self.subprocess_isolated and not self.plugin and self.config.permissions != "read":
+        if self.external_tools_available and not self.plugin and self.config.permissions != "read":
             self.plugin = project_plugin(self.config, self.root, self.paths.engine)
         client = ClaudeSDKClient(options=self.options(self.persisted))
         try:
@@ -501,7 +518,13 @@ class Agent:
         self.interrupted = False
         loop = asyncio.get_running_loop()
         previous_handler = signal.getsignal(signal.SIGINT)
-        loop.add_signal_handler(signal.SIGINT, self.request_interrupt)
+        try:
+            loop.add_signal_handler(signal.SIGINT, self.request_interrupt)
+            loop_handler = True
+        except NotImplementedError:
+            # Windows event loops have no signal handlers; a plain handler wakes the loop.
+            signal.signal(signal.SIGINT, lambda *_: loop.call_soon_threadsafe(self.request_interrupt))
+            loop_handler = False
         submitted = False
         recorded = False
         try:
@@ -566,7 +589,8 @@ class Agent:
                 self.interrupt_task.cancel()
                 await asyncio.gather(self.interrupt_task, return_exceptions=True)
                 self.interrupt_task = None
-            loop.remove_signal_handler(signal.SIGINT)
+            if loop_handler:
+                loop.remove_signal_handler(signal.SIGINT)
             signal.signal(signal.SIGINT, previous_handler)
             self.render.flush()
 

@@ -7,12 +7,14 @@ import pytest
 from claude_sdk_cli.commands import dispatch
 from claude_sdk_cli.config import load_config
 from claude_sdk_cli.permissions import Permissions
+from conftest import private_mode
 
 
 def client(paths, root):
     return SimpleNamespace(paths=paths, config=load_config(paths), root=root, key="fake-api-key",
                            terminal=SimpleNamespace(edit_text=AsyncMock()), render=SimpleNamespace(line=print),
-                           client=None, plugin=None, subprocess_isolated=False, mcp={})
+                           client=None, plugin=None, subprocess_isolated=False,
+                           external_tools_available=False, mcp={})
 
 
 def run(agent, command):
@@ -50,7 +52,7 @@ def test_mcp_lifecycle_preserves_config_and_working_values(paths, tmp_path):
     run(agent, "/mcp edit docs")
     assert "docs" in agent.mcp and agent.config.model == "haiku"
     assert load_config(paths).mcp["docs"]["trusted"]
-    assert "Preserve this comment" in path.read_text() and path.stat().st_mode & 0o777 == 0o600
+    assert "Preserve this comment" in path.read_text() and private_mode(path, 0o600)
     run(agent, "/mcp disable docs")
     assert not agent.mcp and not load_config(paths).mcp["docs"]["trusted"]
     run(agent, "/mcp enable docs")

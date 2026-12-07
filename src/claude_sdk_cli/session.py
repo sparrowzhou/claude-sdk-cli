@@ -1,5 +1,4 @@
 from contextlib import contextmanager
-import fcntl
 import os
 from pathlib import Path
 from time import time
@@ -7,6 +6,7 @@ from uuid import UUID
 
 from claude_agent_sdk import get_session_info, list_sessions
 
+from .compat import lock
 from .config import private_dir, private_open
 
 
@@ -77,7 +77,7 @@ def lock_session(data, identifier):
     private_dir(directory)
     with private_open(directory / session_id(identifier), os.O_RDWR | os.O_CREAT, "r+") as stream:
         try:
-            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock(stream, blocking=False)
         except BlockingIOError:
             raise ValueError("This session is in use by another claude-sdk-cli process.") from None
         yield

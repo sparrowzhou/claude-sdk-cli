@@ -23,6 +23,10 @@ def calls(monkeypatch):
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(maintenance.subprocess, "run", run)
+    # The POSIX flow by default, on every OS; the Windows tests below switch it on.
+    monkeypatch.setattr(maintenance, "windows", lambda: False)
+    monkeypatch.setattr(maintenance, "start_after_exit",
+                        lambda arguments: recorded.append(["powershell.exe", *arguments]))
     monkeypatch.setattr(maintenance, "find_uv", lambda: "/opt/uv")
     monkeypatch.setattr(maintenance, "tool_environment", lambda uv: maintenance.Path("/tools/claude-sdk-cli"))
     monkeypatch.setattr(maintenance, "runs_from_tool_install", lambda uv: True)
@@ -178,3 +182,40 @@ def test_update_and_uninstall_dispatch(monkeypatch):
     assert cli.main(["--update", "--ref", "v0.3.3"]) == 0
     assert cli.main(["--uninstall", "--purge", "--yes"]) == 0
     assert seen == [("update", "v0.3.3"), ("uninstall", True, True)]
+
+
+def test_windows_update_runs_the_powershell_installer_after_exit(monkeypatch, calls):
+    monkeypatch.setattr(maintenance, "windows", lambda: True)
+    monkeypatch.setattr(maintenance, "running_processes", lambda: [111, 222])
+    monkeypatch.setattr(maintenance, "download_installer",
+                        lambda destination: destination.write_bytes(maintenance.WINDOWS_INSTALLER_HEADER))
+    assert maintenance.update("v0.3.3") == 0
+    [command] = calls
+    script = maintenance.Path(command[command.index("-File") + 1])
+    try:
+        assert command[0] == "powershell.exe" and script.name == "install.ps1" and script.exists()
+        assert command[command.index("--ref") + 1] == "v0.3.3"
+        assert command.count("--wait-pid") == 2 and "111" in command and "222" in command
+        assert "--pause" in command and "--remove-self" in command
+    finally:
+        maintenance.shutil.rmtree(script.parent)
+
+
+def test_windows_uninstall_deletes_data_and_removes_the_client_after_exit(monkeypatch, calls, xdg):
+    monkeypatch.setattr(maintenance, "windows", lambda: True)
+    monkeypatch.setattr(maintenance, "running_processes", lambda: [111, 222])
+    monkeypatch.setattr(maintenance, "find_uv", lambda: r"C:\Users\o'neil\.local\bin\uv.exe")
+    assert maintenance.uninstall(xdg, purge=True, assume_yes=True) == 0
+    [command] = calls
+    assert command[:2] == ["powershell.exe", "-Command"]
+    script = command[2]
+    assert "Wait-Process -Id 111,222" in script
+    assert r"& 'C:\Users\o''neil\.local\bin\uv.exe' tool uninstall claude-sdk-cli" in script
+    assert not xdg.config.exists() and not xdg.data.exists()
+
+
+def test_windows_command_on_path_accepts_the_exe_launcher(monkeypatch, tmp_path):
+    monkeypatch.setattr(maintenance, "windows", lambda: True)
+    launcher = tmp_path / "claude-sdk-cli.exe"
+    message = maintenance.command_on_path(str(launcher), search=str(tmp_path / "empty"))
+    assert str(tmp_path) in message and "not found" in message

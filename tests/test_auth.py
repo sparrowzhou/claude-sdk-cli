@@ -5,7 +5,7 @@ import pytest
 
 from claude_sdk_cli.auth import AuthError, engine_env, get_key, isolated_process, read_key
 from claude_sdk_cli.config import private_open
-from conftest import DUMMY_KEY
+from conftest import DUMMY_KEY, posix_only, private_mode
 
 
 def test_no_fallback_to_original_credentials(paths, monkeypatch):
@@ -17,6 +17,7 @@ def test_no_fallback_to_original_credentials(paths, monkeypatch):
         get_key(paths)
 
 
+@posix_only
 def test_priority_and_secret_file_permissions(paths):
     with private_open(paths.key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, "w") as output:
         output.write(DUMMY_KEY + "\n")
@@ -78,7 +79,7 @@ def test_visible_input_and_private_save(paths, monkeypatch):
     monkeypatch.setattr(builtins, "input", input_value)
     assert get_key(paths) == (opaque_key, "saved file")
     assert prompts[0] == "Anthropic API key: "
-    assert stat.S_IMODE(paths.key.stat().st_mode) == 0o600
+    assert private_mode(paths.key, 0o600)
     assert read_key(paths, {})[0] == opaque_key
 
 

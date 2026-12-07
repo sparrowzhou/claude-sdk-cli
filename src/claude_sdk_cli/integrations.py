@@ -1,4 +1,3 @@
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -7,13 +6,25 @@ import tempfile
 from urllib.parse import urlsplit
 
 from .auth import CONFLICT, KEY_VAR
+from .compat import lock, windows
 from .config import private_open, validate_skill_names, write_private_text
 
 
 # Linux limits one argument to 128 KiB (MAX_ARG_STRLEN). macOS has no per-argument limit
 # but caps all arguments and the environment at 1 MiB (ARG_MAX), so 128 KiB fits both.
-ARGUMENT_LIMIT = 128 * 1024
+# Windows caps the whole command line at 32,767 characters, and the SDK also passes the
+# settings and MCP configuration there, so the prompt gets half of that.
+ARGUMENT_LIMIT = 16 * 1024 if windows() else 128 * 1024
+# Variables a stdio MCP server's own environment may not set. Windows names are case-blind.
+RESERVED_SERVER_ENV = ("PATH", "HOME", "LD_PRELOAD", "LD_LIBRARY_PATH")
+WINDOWS_RESERVED_SERVER_ENV = ("PATHEXT", "SYSTEMROOT", "COMSPEC", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
 PROMPT_FILES = ("CLAUDE.md", ".claude/CLAUDE.md")
+
+
+def reserved_server_variable(name):
+    if windows():
+        return name.upper() in RESERVED_SERVER_ENV + WINDOWS_RESERVED_SERVER_ENV
+    return name in RESERVED_SERVER_ENV
 
 
 def configured_mcp(config):
@@ -32,7 +43,7 @@ def configured_mcp(config):
                     or not isinstance(args, list) or not all(isinstance(a, str) for a in args)
                     or not isinstance(env, dict)
                     or any(CONFLICT.match(k) or k == KEY_VAR or not isinstance(v, str)
-                           or k in ("PATH", "HOME", "LD_PRELOAD", "LD_LIBRARY_PATH")
+                           or reserved_server_variable(k)
                            for k, v in env.items())):
                 raise ValueError(f"MCP server {name} requires an absolute command path and a separate environment.")
             servers[name] = {"type": kind, "command": command, "args": args, "env": env}
@@ -69,9 +80,8 @@ def read_custom_prompt(path):
 
 
 def save_custom_prompt(path, original, content):
-    lock = path.with_suffix(".lock")
-    with private_open(lock, os.O_RDWR | os.O_CREAT, "r+") as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX)
+    with private_open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, "r+") as guard:
+        lock(guard)
         if read_custom_prompt(path) != original:
             raise ValueError("The system prompt changed while you were editing. Reopen it and try again.")
         write_private_text(path, content)

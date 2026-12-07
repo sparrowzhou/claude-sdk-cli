@@ -2,11 +2,11 @@ from calendar import month_abbr
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-import fcntl
 import json
 import os
 import uuid
 
+from .compat import lock
 from .config import private_open
 
 TOKENS = {
@@ -153,7 +153,7 @@ class Usage:
             return self.run.copy()
         try:
             with private_open(self.path, os.O_RDONLY) as stream:
-                fcntl.flock(stream, fcntl.LOCK_SH)
+                lock(stream, shared=True)
                 return self.rows(stream)
         except FileNotFoundError:
             return []
@@ -181,7 +181,7 @@ class Usage:
         if self.persistent:
             flags = os.O_RDWR | os.O_CREAT | os.O_APPEND
             with private_open(self.path, flags, "a+") as stream:
-                fcntl.flock(stream, fcntl.LOCK_EX)
+                lock(stream)
                 stream.seek(0)
                 if any(item["id"] == row["id"] for item in self.rows(stream)):
                     return

@@ -1,19 +1,18 @@
-import stat
-
 import pytest
 
 from claude_sdk_cli.config import budget_value, load_config
 from claude_sdk_cli.integrations import (
     configured_mcp, project_plugin, project_prompt, read_custom_prompt, save_custom_prompt, system_prompt,
 )
+from conftest import private_mode
 
 
 def test_defaults_and_validation(paths):
     config = load_config(paths)
     filename = paths.config / "config.toml"
     assert (config.model, config.effort, config.permissions, config.budget) == ("opus", "high", "ask", 5)
-    assert stat.S_IMODE(filename.stat().st_mode) == 0o600
-    assert stat.S_IMODE(paths.engine.stat().st_mode) == 0o700
+    assert private_mode(filename, 0o600)
+    assert private_mode(paths.engine, 0o700)
     filename.write_text("[ui]\nmarkdown = \"yes\"\n")
     with pytest.raises(ValueError, match="must be a boolean"):
         load_config(paths)
@@ -58,7 +57,7 @@ def test_custom_prompt_saves_private_file_and_detects_stale_edits(paths, tmp_pat
     assert read_custom_prompt(path) is None
     assert "snapshot" not in system_prompt(tmp_path, None)
     save_custom_prompt(path, None, "Use short replies.")
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert private_mode(path, 0o600)
     assert read_custom_prompt(path) == "Use short replies."
     options = system_prompt(tmp_path, read_custom_prompt(path), load_project=True)
     assert options["preset"] == "claude_code"
@@ -120,4 +119,4 @@ def test_concurrent_first_launch_preserves_one_complete_private_file(paths):
     assert all(config == results[0][0] for config, _ in results)
     winner, = [index for _, index in results if index is not None]
     assert paths.key.read_text() == f"dummy-{winner}"
-    assert stat.S_IMODE(paths.key.stat().st_mode) == 0o600
+    assert private_mode(paths.key, 0o600)
