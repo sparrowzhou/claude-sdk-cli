@@ -131,9 +131,21 @@ class Renderer:
     def __init__(self, config, secret="", console=None):
         self.config = config
         self.secret = secret
-        self.console = console or Console(no_color=not config.color, highlight=False,
-                                          color_system="auto" if config.color else None)
+        self.owns_console = console is None
+        self.console = console or self.make_console(config.color)
         self.begin()
+
+    @staticmethod
+    def make_console(color, file=None):
+        return Console(file=file, no_color=not color, highlight=False,
+                       color_system="auto" if color else None)
+
+    def set_color(self, enabled):
+        self.stop_live()
+        if self.owns_console:
+            self.console = self.make_console(enabled)
+        else:
+            self.console.no_color = not enabled
 
     def clean(self, value, partial=False):
         return clean_text(value, self.secret, partial)

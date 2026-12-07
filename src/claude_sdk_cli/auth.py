@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import sys
 
-from .config import private_open, write_private_text
+from .config import CONFIG_VAR, private_open, write_private_text
 
 KEY_VAR = "CLAUDE_SDK_API_KEY"
 AMBIENT = frozenset("""
@@ -23,7 +23,7 @@ class AuthError(ValueError):
 
 
 def conflicts(environment):
-    return sorted(name for name in environment if name != KEY_VAR and CONFLICT.match(name))
+    return sorted(name for name in environment if name not in (KEY_VAR, CONFIG_VAR) and CONFLICT.match(name))
 
 
 def validate_key(raw):
@@ -38,9 +38,12 @@ def validate_key(raw):
     return key
 
 
-def read_key(paths, environment):
-    if KEY_VAR in environment:
+def read_key(paths, environment, source="auto"):
+    """Read the key from the sources that auth.api_key_source allows, in order."""
+    if source != "file" and KEY_VAR in environment:
         return validate_key(environment[KEY_VAR]), "environment"
+    if source == "environment":
+        return None, "not configured"
     try:
         with private_open(paths.key, os.O_RDONLY) as stream:
             return validate_key(stream.read(4098)), "saved file"
@@ -48,10 +51,12 @@ def read_key(paths, environment):
         return None, "not configured"
 
 
-def get_key(paths):
-    key, source = read_key(paths, os.environ)
+def get_key(paths, preference="auto"):
+    key, source = read_key(paths, os.environ, preference)
     if key:
         return key, source
+    if preference == "environment":
+        raise AuthError(f"auth.api_key_source is environment, but {KEY_VAR} is not set.")
     if not sys.stdin.isatty() or not sys.stderr.isatty():
         raise AuthError("API key missing. Set CLAUDE_SDK_API_KEY or start claude-sdk-cli in a terminal.")
     try:

@@ -241,14 +241,20 @@ class Permissions:
         self.skills = set()
         self.servers = set()
         self.temp_alias = sandbox_temp_alias()
-        self.protected = tuple(p.resolve() for p in (
+        self.protect(paths)
+        self.system_write_roots = SYSTEM_WRITE_ROOTS + (MACOS_SYSTEM_WRITE_ROOTS if self.macos else ())
+
+    def protect(self, paths):
+        """Block the client's own files, wherever --config or [prompt] put them."""
+        own_files = (paths.config_file, paths.system_prompt)
+        self.protected = tuple(dict.fromkeys(p.resolve() for p in (
             paths.config, paths.data, paths.state, Path.home() / ".claude",
             Path.home() / ".config/gcloud", Path.home() / ".local/share/keyrings",
             Path("/proc"), Path("/sys"), Path("/dev"),
             *(Path.home() / name for name in HOME_CREDENTIALS),
             *(Path.home() / name for name in (MACOS_HOME_CREDENTIALS if self.macos else ())),
-        ))
-        self.system_write_roots = SYSTEM_WRITE_ROOTS + (MACOS_SYSTEM_WRITE_ROOTS if self.macos else ())
+            *own_files, *(path.with_suffix(".lock") for path in own_files),
+        )))
 
     def sensitive(self, path):
         return (
@@ -376,6 +382,8 @@ class Permissions:
         patterns = [f"**/{p}" for p in SECRET_NAMES]
         patterns += [f"**/{p}/**" for p in SECRET_DIRS]
         patterns += [f"/{p}/**" for p in self.protected]
+        # Single files, such as a config file chosen with --config, need an exact rule too.
+        patterns += [f"/{p}" for p in self.protected if not p.is_dir()]
         return [
             f"{tool}({pattern})"
             for tool in ("Read", "Edit")

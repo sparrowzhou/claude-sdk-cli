@@ -1,5 +1,6 @@
 from collections import deque
 import asyncio
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ from claude_agent_sdk import (
 )
 
 from .auth import AuthError, engine_env
+from .config import setting_path
 from .history import show_recent
 from .integrations import (
     PROMPT_FILES, configured_mcp, project_plugin, read_custom_prompt, save_custom_prompt,
@@ -118,15 +120,44 @@ class Agent:
         self.owner = None
         self.approval_lock = asyncio.Lock()
         self.engine_errors = deque(maxlen=3)
-        self.subprocess_isolated = sandbox_available()
-        self.sandbox_supported = config.sandbox != "off" and self.subprocess_isolated
-        if config.sandbox == "required" and not self.sandbox_supported:
-            raise ValueError(f"The sandbox requires {sandbox_requirements()}.")
+        self.isolation_available = sandbox_available()
+        self.subprocess_isolated, self.sandbox_supported = self.isolation(
+            config.sandbox, config.subprocess_isolation)
         self.permission = Permissions(
             root, paths, config.permissions, self.approve, render.tool,
             subprocess_isolated=self.subprocess_isolated,
         )
+        self.paths = replace(paths, prompt_file_override=self.prompt_path(config.prompt_file))
+        self.permission.protect(self.paths)
         self.mcp = configured_mcp(config)
+
+    def isolation(self, sandbox, enabled):
+        """Return (subprocess isolation, Bash sandbox) for these settings, or raise."""
+        isolated = enabled and self.isolation_available
+        supported = sandbox != "off" and isolated
+        if sandbox == "required" and not supported:
+            if not enabled:
+                raise ValueError("sandbox = required needs subprocess_isolation = true.")
+            raise ValueError(f"The sandbox requires {sandbox_requirements()}.")
+        return isolated, supported
+
+    def prompt_path(self, value):
+        """Check a configured custom prompt file. None means the default file."""
+        path = setting_path(value, "prompt.custom_prompt_file")
+        if path is None:
+            return None
+        real = path.resolve()
+        config_dir = self.paths.config.resolve()
+        # The prompt is sent to the model, so it must not be a key or credential file.
+        if (real == self.paths.key.resolve()
+                or (self.permission.sensitive(real) and not real.is_relative_to(config_dir))):
+            raise ValueError("The custom prompt file can't be a credential or protected file.")
+        if not path.parent.is_dir():
+            raise ValueError(f"The directory for the custom prompt file does not exist: {path.parent}")
+        content = read_custom_prompt(path)
+        if content and self.key and self.key in content:
+            raise ValueError("The custom prompt file contains the API key.")
+        return path
 
     def options(self, resume):
         read_only = self.config.permissions == "read"
@@ -205,7 +236,8 @@ class Agent:
             f"Bash sandbox: {'on' if self.sandbox_supported else 'off'}"
         )
         if not self.subprocess_isolated:
-            self.render.line("Bash, skills, and MCP are disabled because subprocess isolation is unavailable.", "yellow")
+            reason = "is unavailable" if self.config.subprocess_isolation else "is turned off"
+            self.render.line(f"Bash, skills, and MCP are disabled because subprocess isolation {reason}.", "yellow")
 
     def show_history(self):
         """Print the last exchanges of the current session so a resumed session has context."""
@@ -222,8 +254,9 @@ class Agent:
         sections = {
             "status": [
                 f"project {self.root}",
-                f"config-file {self.paths.config / 'config.toml'}",
-                f"api-key-source {self.key_source}",
+                f"config-file {self.paths.config_file}",
+                f"api-key-source {self.key_source}" + (
+                    f" (setting {self.config.api_key_source})" if self.config.api_key_source != "auto" else ""),
                 f"sdk-auth-source {self.auth}",
                 f"streaming {on_off(self.config.streaming)}",
                 f"color {on_off(self.config.color)}",
@@ -423,6 +456,12 @@ class Agent:
         changing_mode = field == "permissions" and planning != self.planning
         if getattr(self.config, field) == value and field != "budget" and not changing_mode:
             return
+        isolation = None
+        if field in ("sandbox", "subprocess_isolation"):
+            isolation = self.isolation(
+                value if field == "sandbox" else self.config.sandbox,
+                value if field == "subprocess_isolation" else self.config.subprocess_isolation,
+            )
         if self.client is not None:
             await self.detach()
         if self.identifier is not None and self.persisted and not local_session(self.root, self.identifier):
@@ -431,6 +470,13 @@ class Agent:
         if field == "permissions":
             self.planning = planning
             self.permission.mode = value
+        if isolation is not None:
+            self.subprocess_isolated, self.sandbox_supported = isolation
+            self.permission.subprocess_isolated = self.subprocess_isolated
+        if field in ("load_project_settings", "sandbox", "subprocess_isolation") and self.plugin:
+            # The staged skills depend on these settings. connect() stages them again.
+            self.plugin.cleanup()
+            self.plugin = None
         if self.identifier is not None:
             try:
                 await self.connect()
@@ -439,6 +485,36 @@ class Agent:
             except Exception as exc:
                 state = "resume the session" if self.persisted else "connect to the session"
                 raise RuntimeError(f"Could not {state}: {self.engine_detail(exc)}") from None
+
+    async def set_prompt_file(self, value):
+        path = self.prompt_path(value)
+        if self.client is not None:
+            await self.detach()
+        self.paths = replace(self.paths, prompt_file_override=path)
+        self.permission.protect(self.paths)
+        self.config.prompt_file = value
+
+    def set_color(self, enabled):
+        self.config.color = enabled
+        shown = enabled and not self.config.color_locked
+        self.render.set_color(shown)
+        if self.terminal is not None and hasattr(self.terminal, "set_color"):
+            self.terminal.set_color(shown)
+        return shown
+
+    async def switch_project(self, root):
+        """Close the current session and continue in another project directory."""
+        if not root.is_dir():
+            raise ValueError("The project path must be a directory.")
+        if root == self.root:
+            return False
+        await self.new()
+        self.root = root
+        self.sessions = SessionList(root)
+        self.permission.root = root
+        if self.terminal is not None and hasattr(self.terminal, "set_root"):
+            self.terminal.set_root(root)
+        return True
 
     def request_interrupt(self):
         if self.owner and self.interrupt_task is None:

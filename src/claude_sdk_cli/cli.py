@@ -6,13 +6,14 @@ import os
 from pathlib import Path
 import stat
 import sys
+import tomllib
 
 from claude_agent_sdk import ClaudeSDKError
 
 from .agent import Agent, macos, sandbox_available
 from .auth import AuthError, bundled_engine, conflicts, get_key, isolated_process, read_key
 from .commands import dispatch
-from .config import EFFORTS, Paths, load_config, model_name
+from .config import CONFIG_VAR, EFFORTS, KEY_SOURCES, Paths, load_config, model_name, setting_path
 from . import maintenance
 from .renderer import Renderer, clean_text
 from .terminal import Terminal
@@ -23,7 +24,12 @@ def arguments(argv):
     parser = argparse.ArgumentParser(prog="claude-sdk-cli", description="Terminal client for the Claude Agent SDK")
     parser.add_argument("--model", metavar="MODEL", help="opus, sonnet, haiku, or a full Claude model ID")
     parser.add_argument("--effort", choices=EFFORTS, help="reasoning effort")
-    parser.add_argument("--cwd", type=Path, default=Path.cwd(), help="project directory")
+    parser.add_argument("--cwd", type=Path,
+                        help="project directory (default: [general] project_dir, else the current directory)")
+    parser.add_argument("--config", type=Path, metavar="PATH",
+                        help=f"config file to use instead of ~/.config/claude-sdk/config.toml (or set {CONFIG_VAR})")
+    parser.add_argument("--api-key-source", choices=KEY_SOURCES,
+                        help="where to read the API key for this launch (default: [auth] api_key_source)")
     parser.add_argument("--resume", metavar="SESSION", help="resume a session by number, title, or UUID")
     parser.add_argument("--no-color", action="store_true", help="disable color")
     action = parser.add_mutually_exclusive_group()
@@ -46,11 +52,21 @@ def arguments(argv):
     return args
 
 
+def configured_key_source(paths):
+    """Read auth.api_key_source without creating or changing config.toml."""
+    try:
+        with open(paths.config_file, "rb") as stream:
+            value = tomllib.load(stream).get("auth", {}).get("api_key_source", "auto")
+    except (OSError, ValueError, AttributeError):
+        return "auto"
+    return value if value in KEY_SOURCES else "auto"
+
+
 def doctor(paths):
     print(f"Python {sys.version.split()[0]} · Claude Agent SDK {version('claude-agent-sdk')}")
     encoding = sys.stdout.encoding or "unknown"
     print(f"Terminal encoding: {encoding}")
-    for target in (paths.config, paths.config / "config.toml", paths.key, paths.data,
+    for target in (paths.config, paths.config_file, paths.key, paths.data,
                    paths.engine, paths.state, paths.state / "logs"):
         try:
             info = target.lstat()
@@ -60,8 +76,9 @@ def doctor(paths):
         acceptable = not stat.S_ISLNK(info.st_mode) and not info.st_mode & 0o077 and info.st_uid == os.getuid()
         print(f"{target} · {stat.S_IMODE(info.st_mode):04o} · {'private' if acceptable else 'check permissions and ownership'}")
     try:
-        _, source = read_key(paths, os.environ)
-        print(f"API key: {source}. Local check only.")
+        preference = configured_key_source(paths)
+        _, source = read_key(paths, os.environ, preference)
+        print(f"API key: {source} (api_key_source {preference}). Local check only.")
     except (ValueError, OSError):
         print("API key: check file permissions or key format.")
     print(maintenance.command_on_path())
@@ -125,7 +142,11 @@ async def run(args, config, paths, root, key, source, engine):
 
 def main(argv=None):
     args = arguments(argv)
-    paths = Paths.discover()
+    try:
+        paths = Paths.discover(args.config)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     if args.doctor:
         return doctor(paths)
     if args.update:
@@ -134,22 +155,26 @@ def main(argv=None):
         return maintenance.uninstall(paths, purge=args.purge, assume_yes=args.yes)
     key = ""
     try:
-        root = args.cwd.expanduser().resolve(strict=True)
-        if not root.is_dir():
-            raise ValueError("The project path must be a directory.")
         paths.prepare()
         config = load_config(paths)
+        project = args.cwd.expanduser() if args.cwd else setting_path(config.project_dir, "general.project_dir")
+        root = (project or Path.cwd()).resolve(strict=True)
+        if not root.is_dir():
+            raise ValueError("The project path must be a directory.")
         if args.model:
             config.model = model_name(args.model)
         if args.effort:
             config.effort = args.effort
-        config.color = config.color and not args.no_color and "NO_COLOR" not in os.environ
+        if args.api_key_source:
+            config.api_key_source = args.api_key_source
+        config.color_locked = args.no_color or "NO_COLOR" in os.environ
+        config.color = config.color and not config.color_locked
         if not all((stream.encoding or "").lower().replace("-", "") == "utf8"
                    for stream in (sys.stdin, sys.stdout)):
             locale_name = "en_US.UTF-8" if macos() else "C.UTF-8"
             raise ValueError(f"A UTF-8 terminal is required. Restart with LANG={locale_name}.")
         engine = bundled_engine()
-        key, source = get_key(paths)
+        key, source = get_key(paths, config.api_key_source)
         # SDK exceptions and subprocess diagnostics are shown through the redacting renderer.
         sdk_log = logging.getLogger("claude_agent_sdk")
         previous_level = sdk_log.level
