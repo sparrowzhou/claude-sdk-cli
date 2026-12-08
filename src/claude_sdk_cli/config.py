@@ -10,9 +10,14 @@ import tempfile
 
 import tomlkit
 
+from .compat import is_link, lock, open_flags, owned_privately, windows
+
 EFFORTS = ("default", "low", "medium", "high", "xhigh", "max")
 POLICIES = ("read", "ask", "edit", "full")
 MODELS = ("opus", "sonnet", "haiku")
+SANDBOX_MODES = ("auto", "required", "off")
+KEY_SOURCES = ("auto", "environment", "file")
+CONFIG_VAR = "CLAUDE_SDK_CONFIG"
 
 
 def model_name(value):
@@ -40,17 +45,36 @@ def budget_value(value):
     return amount
 
 
+def setting_path(value, name):
+    """Return an absolute Path for a configured path, or None for the empty default."""
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string.")
+    if not value:
+        return None
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        raise ValueError(f"{name} must be an absolute path or start with ~.")
+    return path
+
+
 def private_dir(path):
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    if not stat.S_ISDIR(info.st_mode) or is_link(info) or not owned_privately(info):
         raise ValueError(f"Directory must be private and owned by the current user: {path}")
 
 
 def private_open(path, flags, mode="r"):
-    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    if windows():
+        # Windows has no O_NOFOLLOW, so refuse a symlink or junction before opening it.
+        try:
+            if is_link(os.lstat(path)):
+                raise ValueError(f"File must be private and owned by the current user: {path}")
+        except FileNotFoundError:
+            pass
+    fd = os.open(path, flags | open_flags(), 0o600)
     info = os.fstat(fd)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    if not stat.S_ISREG(info.st_mode) or not owned_privately(info):
         os.close(fd)
         raise ValueError(f"File must be private and owned by the current user: {path}")
     return os.fdopen(fd, mode, encoding="utf-8")
@@ -75,18 +99,30 @@ class Paths:
     config: Path
     data: Path
     state: Path
+    # Set with --config or CLAUDE_SDK_CONFIG, and [prompt] custom_prompt_file.
+    config_file_override: Path | None = None
+    prompt_file_override: Path | None = None
 
     @classmethod
-    def discover(cls):
+    def discover(cls, config_file=None):
         home = Path.home()
         def xdg(name, default):
             value = Path(os.environ.get(name) or default)
             return value if value.is_absolute() else default
+        config_file = config_file or os.environ.get(CONFIG_VAR) or None
+        if config_file is not None:
+            config_file = Path(config_file).expanduser()
+            config_file = config_file if config_file.is_absolute() else Path.cwd() / config_file
         return cls(
             xdg("XDG_CONFIG_HOME", home / ".config") / "claude-sdk",
             xdg("XDG_DATA_HOME", home / ".local/share") / "claude-sdk",
             xdg("XDG_STATE_HOME", home / ".local/state") / "claude-sdk",
+            config_file,
         )
+
+    @property
+    def config_file(self):
+        return self.config_file_override or self.config / "config.toml"
 
     @property
     def engine(self):
@@ -98,7 +134,7 @@ class Paths:
 
     @property
     def system_prompt(self):
-        return self.config / "system_prompt.md"
+        return self.prompt_file_override or self.config / "system_prompt.md"
 
     def prepare(self):
         for path in (self.config, self.data, self.state, self.engine, self.state / "logs"):
@@ -106,11 +142,14 @@ class Paths:
 
 
 CONFIG_FIELDS = {
+    "general": {"project_dir": "project_dir"},
+    "auth": {"api_key_source": "api_key_source"},
     "model": {"name": "model", "effort": "effort"},
     "agent": {"permission_policy": "permissions", "max_budget_usd": "budget",
               "streaming": "streaming", "load_project_settings": "load_project_settings",
-              "sandbox": "sandbox"},
+              "sandbox": "sandbox", "subprocess_isolation": "subprocess_isolation"},
     "ui": {name: name for name in ("color", "markdown", "show_tool_calls", "show_usage")},
+    "prompt": {"custom_prompt_file": "prompt_file"},
     "history": {"enabled": "history", "persist_usage": "persist_usage"},
 }
 
@@ -132,11 +171,19 @@ class Config:
     mcp: dict = field(default_factory=dict)
     project_skills: dict = field(default_factory=dict)
     sandbox: str = "auto"
+    subprocess_isolation: bool = True
+    project_dir: str = ""
+    api_key_source: str = "auto"
+    prompt_file: str = ""
+    # NO_COLOR or --no-color keeps color off whatever the setting says. Not saved.
+    color_locked: bool = False
 
 
 def load_config(paths):
-    path = paths.config / "config.toml"
+    path = paths.config_file
     config = Config()
+    if paths.config_file_override and not path.parent.is_dir():
+        raise ValueError(f"The directory for the config file does not exist: {path.parent}")
     if not path.exists():
         defaults = {section: {key: getattr(config, attr) for key, attr in mapping.items()}
                     for section, mapping in CONFIG_FIELDS.items()}
@@ -162,8 +209,12 @@ def load_config(paths):
     config.model = model_name(config.model)
     config.budget = budget_value(config.budget)
     if (config.effort not in EFFORTS or config.permissions not in POLICIES
-            or config.sandbox not in ("auto", "required", "off")):
+            or config.sandbox not in SANDBOX_MODES):
         raise ValueError("Invalid effort, permission_policy, or sandbox value.")
+    if config.api_key_source not in KEY_SOURCES:
+        raise ValueError("auth.api_key_source must be auto, environment, or file.")
+    setting_path(config.project_dir, "general.project_dir")
+    setting_path(config.prompt_file, "prompt.custom_prompt_file")
     config.mcp = document.get("mcp", {})
     config.project_skills = document.get("project_skills", {})
     if not isinstance(config.mcp, dict) or not isinstance(config.project_skills, dict):
@@ -171,3 +222,19 @@ def load_config(paths):
     for names in config.project_skills.values():
         validate_skill_names(names)
     return config
+
+
+def save_setting(path, table, key, value):
+    """Write one validated setting to config.toml, keeping comments and other entries."""
+    with private_open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, "r+") as guard:
+        lock(guard)
+        with private_open(path, os.O_RDONLY) as stream:
+            document = tomlkit.parse(stream.read())
+        section = document.get(table)
+        if section is None:
+            section = tomlkit.table()
+            document[table] = section
+        elif not isinstance(section, dict):
+            raise ValueError(f"[{table}] must be a TOML table.")
+        section[key] = value
+        write_private_text(path, tomlkit.dumps(document))

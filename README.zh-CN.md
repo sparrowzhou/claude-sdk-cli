@@ -4,7 +4,7 @@
 
 <p><a href="README.md">English</a> | <b>简体中文</b></p>
 
-<p>一个基于 Claude Agent SDK 的轻量级 Linux 和 macOS 命令行客户端，支持流式对话、命名会话、工具审批和本地用量统计。</p>
+<p>一个基于 Claude Agent SDK 的轻量级 Linux、macOS 和 Windows 命令行客户端，支持流式对话、命名会话、工具审批和本地用量统计。</p>
 
 <img src="https://img.shields.io/badge/TOML-9C4121.svg?style=default&logo=TOML&logoColor=white" alt="TOML">
 <img src="https://img.shields.io/badge/Rich-FAE742.svg?style=default&logo=Rich&logoColor=black" alt="Rich">
@@ -34,7 +34,7 @@
 
 ## 概述
 
-在普通的 Linux 或 macOS 终端、SSH 会话或 tmux 窗格中运行 Claude。客户端使用 Anthropic API 密钥和官方 Agent SDK。符合条件的每月 Claude API 额度在关联到签发该密钥的 Claude Console 组织后，可以用来支付这些请求。[Claude Platform 额度政策](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)
+在普通的 Linux、macOS 或 Windows 终端、SSH 会话或 tmux 窗格中运行 Claude。客户端使用 Anthropic API 密钥和官方 Agent SDK。符合条件的每月 Claude API 额度在关联到签发该密钥的 Claude Console 组织后，可以用来支付这些请求。[Claude Platform 额度政策](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)
 
 ## 功能
 
@@ -73,6 +73,25 @@ curl -fsSL https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/ins
 
 你也可以从本仓库的克隆或解压后的 ZIP 安装。在那里运行 `./install.sh` 会安装这份本地副本，而不是另外下载一份；加上 `--ref` 则会下载其他版本。
 
+#### Windows
+
+在原生 Windows 上，以普通用户身份在 PowerShell 中运行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.ps1 | iex"
+```
+
+它和 `install.sh` 一样，从 GitHub 下载源码，并为当前用户安装 uv、所需的 Python 3.12 以及客户端本身。它不需要管理员权限，也不安装任何系统软件包。客户端会安装到 `%USERPROFILE%\.local\bin`。如果新终端在那里找不到 `claude-sdk-cli`，安装脚本会提示你，并打印出在当前终端把它加入 PATH 的命令行。传入 `--update-path` 可以把该文件夹一次性加入你的用户 PATH，让新终端也能找到它。选项要以脚本块的方式传入：
+
+```powershell
+# Install a specific branch, tag, or commit instead of main
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.ps1))) --ref <branch|tag|commit>
+# Add %USERPROFILE%\.local\bin to your user PATH if new terminals can't find the command
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/install.ps1))) --update-path
+```
+
+`CLAUDE_SDK_CLI_REF=<ref>` 的作用与 `--ref` 相同。在克隆的仓库中运行 `powershell -ExecutionPolicy Bypass -File .\install.ps1` 会安装这份本地副本。
+
 ### 兼容性
 
 #### Linux
@@ -90,6 +109,12 @@ curl -fsSL https://raw.githubusercontent.com/sparrowzhou/claude-sdk-cli/main/ins
 #### macOS
 
 需要 macOS 11 或更高版本，Apple 芯片或 Intel 均可。安装脚本使用系统自带的 curl、tar 和 Bash，需要能访问 GitHub 和 PyPI。Bash、Skills 和 MCP 使用 macOS 内置的 Seatbelt 沙箱（`/usr/bin/sandbox-exec`），也就是 Claude Code 在 macOS 上使用的同一机制，所以无需另外安装任何东西。只有 `/commit` 和 `/rollback` 需要 Git；可以用 `xcode-select --install` 或 Homebrew 安装。在 Apple 芯片的 Mac 上，请从原生终端运行安装脚本：在 Rosetta 下运行的 shell 会安装 Intel 版本。Seatbelt 沙箱不能嵌套，所以如果你在另一个沙箱内启动客户端，`--doctor` 会报告隔离不可用，Bash、Skills 和 MCP 会保持禁用。
+
+#### Windows
+
+需要 Windows 10 1809 或更高版本，或 Windows Server 2019 或更高版本，x64 或 ARM64 均可。SDK 没有发布 Windows ARM64 版本，所以在 ARM64 上安装脚本会使用 x64 的 Python，由 Windows 通过模拟运行。安装脚本需要能访问 GitHub、PyPI 和 uv 的下载站点。[Git for Windows](https://git-scm.com/downloads/win) 是可选的：装了它，Claude 在 Git Bash 中运行命令；没装则在 PowerShell 中运行。无论哪种情况，`/commit` 和 `/rollback` 都需要 Git。
+
+Claude Code 在原生 Windows 上没有沙箱，本客户端也没有。Bash、PowerShell、Skills 和 MCP 仍然可用，但它们以你自己对这台机器的权限运行，所以每条命令、每个 Skill 和每次 MCP 调用都会请求审批，`full` 模式下也是如此，而且命令不提供 `a` 选项。文件工具的行为与 Linux 和 macOS 相同，包括受保护路径和 `full` 模式下自动批准的项目编辑。如需沙箱，请在 [WSL 2](https://learn.microsoft.com/windows/wsl/install) 中用 `install.sh` 安装客户端并在那里运行。详情见[工具权限](#工具权限)。
 
 ### 第一次会话
 
@@ -119,11 +144,14 @@ claude-sdk-cli --version
 claude-sdk-cli --model sonnet
 claude-sdk-cli --model opus --effort max
 claude-sdk-cli --cwd ~/projects/my-project --no-color
+claude-sdk-cli --config ~/work/claude-sdk.toml --api-key-source file
 ```
+
+`--cwd` 为单次启动指定项目；不带它时，客户端使用 `[general] project_dir`，该项为空时使用当前目录。`--config PATH`（或 `CLAUDE_SDK_CONFIG` 变量）改为在另一个文件中读取和保存设置，而不是 `~/.config/claude-sdk/config.toml`。`--api-key-source` 为单次启动覆盖 `[auth] api_key_source`。
 
 ### API 密钥
 
-在关联了订阅额度的 Claude Console 组织中创建 API 密钥。客户端先检查 `CLAUDE_SDK_API_KEY`，再检查它保存的密钥文件。如果两者都没有配置，它会提示你输入密钥，并询问是否保存。输入时密钥是可见的。在提示处粘贴密钥本身，不要带 shell 语法或引号。非交互式启动需要事先配置好密钥。
+在关联了订阅额度的 Claude Console 组织中创建 API 密钥。默认情况下（`[auth] api_key_source = "auto"`），客户端先检查 `CLAUDE_SDK_API_KEY`，再检查它保存的密钥文件。设置 `api_key_source = "environment"` 只使用该变量，设置为 `"file"` 则忽略该变量，只使用保存的文件。如果两者都没有配置，它会提示你输入密钥，并询问是否保存。输入时密钥是可见的。在提示处粘贴密钥本身，不要带 shell 语法或引号。非交互式启动需要事先配置好密钥。
 
 | 默认 XDG 路径 | 用途 |
 |---|---|
@@ -136,7 +164,7 @@ claude-sdk-cli --cwd ~/projects/my-project --no-color
 | `~/.local/share/claude-sdk/approvals/` | 用 `a` 给出的工具审批，按会话保存 |
 | `~/.local/state/claude-sdk/logs/` | 私有诊断目录 |
 
-私有目录的权限是 `700`，私有文件是 `600`。SDK 会收到 API 密钥、官方 Anthropic API 端点以及它自己的 `CLAUDE_CONFIG_DIR`。客户端会移除继承来的 OAuth 令牌、其他服务商的凭据、代理设置以及其他会冲突的变量。SDK 使用 `setting_sources=[]` 来隔离标准的 Claude Code 用户设置。系统管理的策略仍然生效。`--doctor` 只在本地检查配置。密钥是否有效、所属组织和额度使用情况，请到 Claude Console 查看。[SDK Python 参考](https://code.claude.com/docs/en/agent-sdk/python) · [设置作用域](https://code.claude.com/docs/en/settings)
+在 Windows 上，这些路径位于 `%USERPROFILE%` 下，例如 `%USERPROFILE%\.config\claude-sdk\config.toml`，并依靠用户配置文件默认的访问控制保持私有。在 Linux 和 macOS 上，私有目录的权限是 `700`，私有文件是 `600`。SDK 会收到 API 密钥、官方 Anthropic API 端点以及它自己的 `CLAUDE_CONFIG_DIR`。客户端会移除继承来的 OAuth 令牌、其他服务商的凭据、代理设置以及其他会冲突的变量。SDK 使用 `setting_sources=[]` 来隔离标准的 Claude Code 用户设置。系统管理的策略仍然生效。`--doctor` 只在本地检查配置。密钥是否有效、所属组织和额度使用情况，请到 Claude Console 查看。[SDK Python 参考](https://code.claude.com/docs/en/agent-sdk/python) · [设置作用域](https://code.claude.com/docs/en/settings)
 
 ### 升级与卸载
 
@@ -151,13 +179,21 @@ claude-sdk-cli --uninstall
 
 `--update` 会从 main 下载 `install.sh` 并带上 `--ref` 运行，所以它做的事情和 curl 安装命令完全一样，包括在 Linux 上用 sudo 安装缺少的系统软件包。这两个命令只作用于安装脚本放置的那份副本，不会动开发用的检出目录或用其他方式安装的副本。
 
-`--uninstall` 会先询问再移除客户端。然后它会列出上面的 XDG 目录，并单独询问是否删除它们；删除会清掉你的设置、保存的 API 密钥文件、会话、输入历史和用量记录。回答 no 可以保留它们，方便以后重新安装。加上 `--purge` 会在第一次确认时一并删除这些目录。在脚本中，`--yes` 会跳过所有询问，并保留你的数据，除非同时给了 `--purge`。uv 和它安装的 Python 会保留，供其他工具使用。
+在 Windows 上，`--update` 改为下载 `install.ps1`。Windows 无法替换或删除正在运行的程序，所以安装脚本（`--uninstall` 时则是 `uv tool uninstall`）会在新窗口中打开，并在客户端退出后完成。在 Windows 上，`--uninstall` 会立即删除你选择删除的已保存数据。
+
+`--uninstall` 会先询问再移除客户端。然后它会列出上面的 XDG 目录，并单独询问是否删除它们；删除会清掉你的设置、保存的 API 密钥文件、会话、输入历史和用量记录。回答 no 可以保留它们，方便以后重新安装。用 `--config` 或 `CLAUDE_SDK_CONFIG` 指定、位于这些目录之外的配置文件会保留在原处。加上 `--purge` 会在第一次确认时一并删除这些目录。在脚本中，`--yes` 会跳过所有询问，并保留你的数据，除非同时给了 `--purge`。uv 和它安装的 Python 会保留，供其他工具使用。
 
 ## 配置
 
-客户端在首次使用时创建 `config.toml`。编辑这个文件可以修改启动默认值。启动参数只对单次启动生效。交互式的 `/model`、`/effort`、`/permissions` 和 `/budget` 命令作用于正在运行的客户端。提示词编辑器保存你的自定义指令，Skills 编辑器保存项目文件，MCP 编辑器保存服务器定义。这些修改在多次启动之间都会保留。
+客户端在首次使用时创建 `config.toml`。编辑这个文件可以修改启动默认值。启动参数只对单次启动生效。提示词编辑器保存你的自定义指令，Skills 编辑器保存项目文件，MCP 编辑器保存服务器定义。这些修改在多次启动之间都会保留。
 
 ```toml
+[general]
+project_dir = ""            # empty: the directory you start the client in
+
+[auth]
+api_key_source = "auto"     # auto, environment, or file
+
 [model]
 name = "opus"
 effort = "high"
@@ -167,7 +203,8 @@ permission_policy = "ask"
 max_budget_usd = 5.0
 streaming = true
 load_project_settings = false
-sandbox = "auto"
+sandbox = "auto"            # auto, required, or off
+subprocess_isolation = true # false turns off Bash, skills, and MCP
 
 [ui]
 color = true
@@ -175,10 +212,38 @@ markdown = true
 show_tool_calls = true
 show_usage = true
 
+[prompt]
+custom_prompt_file = ""     # empty: ~/.config/claude-sdk/system_prompt.md
+
 [history]
 enabled = true
 persist_usage = true
 ```
+
+### 在客户端运行时修改设置
+
+`/status` 显示的每一项设置都可以在提示符下修改。`/config` 列出这些设置、它们的当前值，以及每项保存在 `config.toml` 中的哪个条目。用 `/config SETTING VALUE` 修改一项，只作用于正在运行的客户端；加上 `save` 则同时写入 `config.toml`（注释和其他条目保持不变）。设置名称就是 `/status` 打印的那些名称，而 `/status` 和 `/permissions` 可以直接修改各自分节中的设置：
+
+```text
+/status color off             # this run only
+/status markdown off save     # this run, and saved for next time
+/permissions sandbox required save
+/permissions full save        # same as /config policy full save
+/config budget max-usd 10 save
+/config project ~/projects/other
+/config custom-prompt-file default save
+```
+
+Tab 可以补全设置名称、取值和 `save`。部分设置的说明：
+
+- `project` 会关闭当前会话，并在新目录中以新会话继续。`default` 表示你启动客户端时所在的目录。
+- `api-key-source` 在启动时生效，所以必须保存：`/status api-key-source file save` 会在下次启动客户端时生效。
+- `sandbox` 和 `bash-sandbox` 设置的是同一个选项。`bash-sandbox on` 等同于 `required`。`sandbox required` 在隔离不可用时会失败。沙箱关闭时，每条 Bash 命令都会先询问，`full` 模式下也是如此。
+- `subprocess-isolation off` 会关闭 Bash、Skills 和 MCP。`on` 只在隔离可用的地方使用隔离，无法强制开启。
+- `custom-prompt-file` 不能指向 API 密钥文件或凭据、受保护的位置，因为它的文本会发送给模型。和 `config.toml` 一样，所选文件无论在哪里，都受到保护，agent 的文件工具和 Bash 沙箱都无法访问。
+- 设置了 `NO_COLOR` 或 `--no-color` 时，`color on` 不起作用。
+
+以下条目会显示，但不能用 `/config` 设置：`config-file` 在启动时用 `--config` 或 `CLAUDE_SDK_CONFIG` 选择；`sdk-auth-source` 是 SDK 连接后报告的来源（客户端只接受它自己的 API 密钥）；`resolved-model` 是 API 实际为 `name` 使用的 ID；`mode` 由 `/plan` 设置；`scope` 和 `preset` 由 SDK 固定；`session-id` 会随 `/resume`、`/new` 和 `/branch` 变化；Skills 和 MCP 服务器用 `/skills` 和 `/mcp` 管理，它们本身就会保存。
 
 ## 键盘与命令参考
 
@@ -199,10 +264,11 @@ Enter 提交提示。Alt+Enter 或 Ctrl+J 换行。在 macOS 上，Alt+Enter 需
 | `/branch [TITLE]` | 把当前对话复制到一个新会话 |
 | `/sessions` | 列出本项目的编号会话 |
 | `/resume [NUMBER, TITLE, or UUID]` | 列出会话，或恢复所选会话 |
-| `/status` | 按命令分组显示当前运行配置 |
+| `/status [SETTING VALUE [save]]` | 按命令分组显示当前运行配置，或修改 `status` 中的某项设置 |
+| `/config [SETTING [VALUE] [save]]` | 列出各项设置及其保存位置，或修改其中一项；`save` 同时写入 `config.toml` |
 | `/usage` | 显示 12 个月活动日历、累计和各会话的 token 数以及费用 |
 | `/budget [USD]` | 显示或修改连接预算 |
-| `/permissions [read, ask, edit, or full]` | 显示或修改工具审批策略 |
+| `/permissions [read, ask, edit, or full] [save]`, `/permissions SETTING VALUE [save]` | 显示或修改工具审批策略和沙箱设置 |
 | `/context` | 通过 SDK 显示上下文用量，可能会发送 token 计数请求 |
 | `/compact [FOCUS]` | 通过 SDK 总结当前会话中之前的消息 |
 | `/commit MESSAGE` | 预览已暂存的 Git 改动，并确认后创建本地提交 |
@@ -223,9 +289,9 @@ Describe @clipboard
 ```
 
 - **通配符：** `*`、`?` 和 `[...]` 匹配文件，`**` 匹配任意层级的目录。通配符只在项目内生效，会跳过隐藏文件和被 Git 忽略的文件，一次最多附加 20 个文件。客户端会列出匹配到的文件，并在发送前询问 `Send? [Y/n]`。
-- **图片：** PNG、JPEG、GIF 和 WebP 文件作为图片发送，每个最大 3.75 MB。`@clipboard` 会附加复制到桌面剪贴板的图片（Wayland 上需要 `wl-paste`，X11 上需要 `xclip`，Mac 上直接可用）。通过 SSH 连接时没有桌面剪贴板，请把截图复制到服务器上，然后使用它的路径。
+- **图片：** PNG、JPEG、GIF 和 WebP 文件作为图片发送，每个最大 3.75 MB。`@clipboard` 会附加复制到桌面剪贴板的图片（Wayland 上需要 `wl-paste`，X11 上需要 `xclip`，Mac 上直接可用；Windows 上通过 Windows PowerShell 读取）。通过 SSH 连接时没有桌面剪贴板，请把截图复制到服务器上，然后使用它的路径。
 - **文本：** 其他文件必须是 UTF-8 文本，每个最大 256 KiB，每条消息合计最大 512 KiB。其他二进制文件会被拒绝。
-- **含空格的路径：** 用引号括起来，例如 `@"My Notes.md"`，或者像把文件拖进终端时那样，用反斜杠转义空格。
+- **含空格的路径：** 用引号括起来，例如 `@"My Notes.md"`，或者像把文件拖进终端时那样，用反斜杠转义空格。在 Windows 上反斜杠用来分隔文件夹，例如 `@src\app.py`，所以在那里请用引号括起含空格的路径。
 - **字面 `@`：** 写 `@@` 来发送一个普通的 `@`。`@property` 这类不是文件的词会保留为文本，电子邮件地址也不受影响。
 
 附件遵循与 Claude 的 Read 工具相同的规则。`~/.ssh`、`~/.aws`、`.env` 和密钥文件等受保护路径会被拒绝，包含 Anthropic API 密钥的文件也会被拒绝。项目外的文件在 `read` 模式下会被拒绝，其他模式下会标明它在项目外，并询问 `Send? [y/N]`。管道输入时，通配符匹配的文件不经询问直接发送，项目外的文件则会被拒绝。
@@ -242,7 +308,7 @@ Describe @clipboard
 
 命令和固定参数可以使用唯一前缀。例如 `/sta` 会运行 `/status`，`/mo son` 会选择 Sonnet。如果前缀有歧义，CLI 会列出所有匹配项。上下文帮助中的 `<cr>` 行说明在当前输入下按 Enter 会做什么。
 
-`/status` 按命令分节显示当前配置，各节之间用 `!` 分隔。用 `| include REGEX` 或 `| exclude REGEX` 过滤本地列表。例如，`/status | include ^model$|name` 显示 model 一节的标题和其中的 name，`/sessions | include Release` 会保留原来的会话编号。表达式区分大小写。过滤适用于 `/status`、`/sessions`、不带选择参数的 `/resume`、`/help`、`/usage`，以及 `/model`、`/effort`、`/permissions` 和 `/budget` 的只读形式。
+`/status` 按命令分节显示当前配置，各节之间用 `!` 分隔。用 `| include REGEX` 或 `| exclude REGEX` 过滤本地列表。例如，`/status | include ^model$|name` 显示 model 一节的标题和其中的 name，`/sessions | include Release` 会保留原来的会话编号。表达式区分大小写。过滤适用于 `/status`、`/config`、`/sessions`、不带选择参数的 `/resume`、`/help`、`/usage`，以及 `/model`、`/effort`、`/permissions` 和 `/budget` 的只读形式。
 
 ### 自定义系统提示词
 
@@ -264,10 +330,11 @@ Describe @clipboard
   - Bash 沙箱临时目录（`$TMPDIR`、`/tmp/claude-<uid>`）中的一个文件，会放行该目录下的所有文件，因此 agent 在那里写的脚本只会询问一次。
 
   会话审批在 `/permissions` 切换、`/plan` 和重新连接后依然有效，会带入 `/branch`，并由 `/resume` 恢复；`/new` 则从零开始。下面的安全检查始终先执行，所以审批永远不会解锁受保护文件、`.git`、高风险命令或绕过沙箱的操作，而对 `CLAUDE.md`、`.claude/` 和 `.mcp.json` 的修改每次都会询问。
-- `full` 自动批准普通的项目编辑、通过策略检查的沙箱内 Bash 命令、已启用的项目 Skills，以及对受信任 MCP 服务器的调用。受信任的服务器可能会修改外部数据。Bash 沙箱开启时，文件工具也获得沙箱内 Bash 已有的权限：读取项目外内容（Glob 或 Grep 的搜索范围内含有受保护文件时仍会询问），以及在沙箱临时目录中编辑。在项目外其他位置的编辑仍会询问。受保护文件规则和隔离要求依然适用。用 `/permissions full` 为本次运行选择该模式。
+- `full` 自动批准普通的项目编辑、通过策略检查的沙箱内 Bash 命令、已启用的项目 Skills，以及对受信任 MCP 服务器的调用。受信任的服务器可能会修改外部数据。Bash 沙箱开启时，文件工具也获得沙箱内 Bash 已有的权限：读取项目外内容（Glob 或 Grep 的搜索范围内含有受保护文件时仍会询问），以及在沙箱临时目录中编辑。在项目外其他位置的编辑仍会询问。受保护文件规则和隔离要求依然适用。用 `/permissions full` 为本次运行选择该模式，或用 `/permissions full save` 保留该设置。
 - `edit` 允许经过校验的项目编辑。修改项目工具设置、访问项目外内容和 Bash 仍需审批。
+- 原生 Windows 上没有沙箱。Claude Code 通过其 Bash 工具在 Git Bash 中运行命令，或通过其 PowerShell 工具运行，客户端对两者做同样的检查。除 `read` 模式会拒绝命令外，每种模式下每条命令都会请求审批，而且不提供 `a`，因为之前的审批说明不了下一条命令。已启用的 Skills 和受信任的 MCP 工具也会询问，`full` 模式下同样如此。客户端仍会拒绝涉及受保护路径的命令，包括 `%USERPROFILE%`、`$env:APPDATA` 和 Git Bash 的 `/c/...` 写法，并拒绝提升权限、修改访问控制或系统设置、递归删除或运行编码 PowerShell 的 Windows 命令。SDK 仍会从 Bash、hooks 和 stdio MCP 服务器的环境中清除凭据。没有沙箱时，获批的命令可以读取和修改你的 Windows 账户能访问的任何内容，所以批准前请逐条阅读。
 
-即使 SDK 会自动批准某个操作，PreToolUse 检查仍然生效。这些检查会限制敏感路径、通过符号链接写入、高风险命令、后台命令和绕过沙箱的操作。需要审批的 Bash 命令最长 1,800 个字符，以便审阅；在 `full` 模式下，沙箱内的命令最长可达 64 KiB，而且传给 shell 以外程序的带引号 heredoc（`<<'EOF'`）文本，在高风险命令检查中按数据处理，但其中的路径仍会检查。`--exclude=` 和 `--exclude-dir=` 的值是匹配模式，不作为路径检查。沙箱会阻止 Unix 套接字，所以在 `$TMPDIR` 中打开套接字的工具（例如 `tsx` 的命令行运行器）在沙箱中会失败；`node --import tsx script.ts` 可以正常运行。同一用户的其他程序仍可能访问私有数据。在子进程隔离可用时，SDK 会从 Bash、hooks 和 stdio MCP 子进程中清除凭据。Bash 沙箱（Linux 上是 bubblewrap，macOS 上是 Seatbelt）还会限制网络和文件系统访问：没有网络，也不能访问客户端自己的配置和数据、`~/.claude`，以及 `~/.ssh`、`~/.aws`、`~/.config/gh` 等常见凭据存储（macOS 上还有 `~/Library/Keychains`）。设置 `sandbox = "required"` 可以要求启动时必须有沙箱。设为 `auto` 时，如果隔离不可用，客户端仍保留对话和文件工具，但会禁用 Bash、Skills 和 MCP。在 macOS 上沙箱开箱即用，其限制与 Linux 略有不同。在 Linux 上，客户端还会拒绝访问 `/proc`、`/sys` 和 `/dev`，并让 Bash 在独立的 PID 命名空间中运行。macOS 没有 `/proc` 或 `/sys`，因此改由 SDK 的 Seatbelt 配置限制设备访问，并阻止沙箱内的命令查看沙箱外的进程。Seatbelt 仍允许命令与 macOS 钥匙串服务通信，所以客户端无法排除访问那些 macOS 不弹出提示就会放行的钥匙串条目。在 Ubuntu 上，启用隔离可能需要管理员安装 `bubblewrap` 和 `socat`，并为 `/usr/bin/bwrap` 配置专用的 AppArmor 配置文件。[Ubuntu 沙箱设置](https://code.claude.com/docs/en/sandboxing#add-an-apparmor-profile-for-bubblewrap) · [SDK 权限](https://code.claude.com/docs/en/agent-sdk/permissions)
+即使 SDK 会自动批准某个操作，PreToolUse 检查仍然生效。这些检查会限制敏感路径、通过符号链接写入、高风险命令、后台命令和绕过沙箱的操作。在 Windows 上，路径检查不区分大小写，两种分隔符都接受，并拒绝 Windows 实际解读方式与表面不同的路径：网络和设备路径（`\\server\share`、`\\?\`）、`C:file` 这类相对于驱动器的路径、备用数据流（`file:stream`）、以点或空格结尾的名称，以及 `NUL`、`COM1` 这类设备名。Windows 上的受保护路径还包括 `%APPDATA%` 和 `%LOCALAPPDATA%` 下的凭据管理器、DPAPI 和保管库文件夹，那里的 gcloud 和 GitHub CLI 文件夹，`_netrc`，以及 `~/.azure`；对 `%SystemRoot%`、`%ProgramFiles%` 和 `%ProgramData%` 下的写入会被阻止。需要审批的 Bash 命令最长 1,800 个字符，以便审阅；在 `full` 模式下，沙箱内的命令最长可达 64 KiB，而且传给 shell 以外程序的带引号 heredoc（`<<'EOF'`）文本，在高风险命令检查中按数据处理，但其中的路径仍会检查。`--exclude=` 和 `--exclude-dir=` 的值是匹配模式，不作为路径检查。沙箱会阻止 Unix 套接字，所以在 `$TMPDIR` 中打开套接字的工具（例如 `tsx` 的命令行运行器）在沙箱中会失败；`node --import tsx script.ts` 可以正常运行。同一用户的其他程序仍可能访问私有数据。在子进程隔离可用时，SDK 会从 Bash、hooks 和 stdio MCP 子进程中清除凭据。Bash 沙箱（Linux 上是 bubblewrap，macOS 上是 Seatbelt）还会限制网络和文件系统访问：没有网络，也不能访问客户端自己的配置和数据、`~/.claude`，以及 `~/.ssh`、`~/.aws`、`~/.config/gh` 等常见凭据存储（macOS 上还有 `~/Library/Keychains`）。设置 `sandbox = "required"` 可以要求启动时必须有沙箱。设为 `auto` 时，如果隔离不可用，客户端仍保留对话和文件工具，但会禁用 Bash、Skills 和 MCP。在 macOS 上沙箱开箱即用，其限制与 Linux 略有不同。在 Linux 上，客户端还会拒绝访问 `/proc`、`/sys` 和 `/dev`，并让 Bash 在独立的 PID 命名空间中运行。macOS 没有 `/proc` 或 `/sys`，因此改由 SDK 的 Seatbelt 配置限制设备访问，并阻止沙箱内的命令查看沙箱外的进程。Seatbelt 仍允许命令与 macOS 钥匙串服务通信，所以客户端无法排除访问那些 macOS 不弹出提示就会放行的钥匙串条目。在 Ubuntu 上，启用隔离可能需要管理员安装 `bubblewrap` 和 `socat`，并为 `/usr/bin/bwrap` 配置专用的 AppArmor 配置文件。[Ubuntu 沙箱设置](https://code.claude.com/docs/en/sandboxing#add-an-apparmor-profile-for-bubblewrap) · [SDK 权限](https://code.claude.com/docs/en/agent-sdk/permissions)
 
 ## 项目指令、Skills 和 MCP
 
@@ -322,6 +389,7 @@ url = "https://example.com/mcp"
 
 - 运行 `claude-sdk-cli --doctor` 在本地检查 Python、SDK、PATH 上的 `claude-sdk-cli` 是否就是这份副本、密钥配置、终端编码、文件权限和子进程隔离。该检查不会发起模型请求。
 - 如果安装完成了，但 `claude-sdk-cli` 提示 `command not found`，说明 `~/.local/bin` 不在你的 PATH 中。例如在有 `~/.bash_profile` 的 Ubuntu 服务器上就会这样，因为 Bash 这时会跳过本来会添加它的 `~/.profile`。在该终端中运行 `export PATH="$HOME/.local/bin:$PATH"`，然后带上 `--update-path` 重新运行安装命令（或者自己把这一行加到启动文件中），让新终端也能找到它。`--update` 也会报告同样的问题。
+- 在 Windows 上，如果系统无法识别 `claude-sdk-cli`，运行安装脚本打印的那一行，例如 `$env:Path = "$HOME\.local\bin;$env:Path"`，然后带上 `--update-path` 重新运行安装命令，让新终端也能找到它。如果客户端要求使用 UTF-8 终端，设置 `PYTHONUTF8=1` 后重新启动。推荐使用 Windows Terminal。
 - 如果文字显示乱码，运行 `claude-sdk-cli --doctor` 和 `locale charmap`。在终端、SSH 会话和 tmux 中都使用 UTF-8，并选择包含所需字形的字体。
 - 遇到 401 时，检查 API 密钥是否完整、是否已被吊销或过期。遇到 403 时，检查组织、工作区、角色和模型。[Claude API 错误](https://platform.claude.com/docs/en/api/errors)
 - 如果 SDK 报告 bubblewrap 错误，请重启升级后的客户端，并用 `claude-sdk-cli --doctor` 检查隔离支持。
@@ -340,6 +408,7 @@ url = "https://example.com/mcp"
     │       └── release.yml
     ├── README.md
     ├── README.zh-CN.md
+    ├── install.ps1
     ├── install.sh
     ├── packaging
     │   └── bwrap.apparmor
@@ -369,7 +438,7 @@ uv run --locked claude-sdk-cli
 
 开发依赖组另外加入 pytest 9.2.0。分发包由 Hatchling 构建。用 `uv tree --locked --no-dev` 查看运行时依赖树，或用 `uv tree --locked` 同时包含测试依赖。
 
-运行 `uv run --locked pytest -q` 执行默认测试套件。它可在 Linux 和 macOS 上运行，通过伪终端测试中文输入、编辑和多行粘贴，还覆盖会话处理、工具权限、Git 命令和用量统计。
+运行 `uv run --locked pytest -q` 执行默认测试套件。它可在 Linux、macOS 和 Windows 上运行。在 Linux 和 macOS 上，它通过伪终端测试中文输入、编辑和多行粘贴，还覆盖会话处理、工具权限、Git 命令和用量统计。在 Windows 上，它跳过伪终端、`install.sh` 和沙箱测试，改为运行 `tests/test_windows.py`，在真实的 Windows 路径上检查 Windows 的路径和命令规则。CI 还会在每个 pull request 的提交上用 Windows PowerShell 5.1 运行 `install.ps1`。
 
 在 bubblewrap 可用的 Linux 上，可以在禁用出站网络的情况下运行内置 Claude 引擎检查。该测试使用临时项目和一个假密钥，检查 Skill 发现和本地 MCP 启动。
 

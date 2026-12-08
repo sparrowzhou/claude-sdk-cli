@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 
+from .compat import windows
+from .permissions import windows_path_problem
 from .renderer import API_KEY
 
 MAX_FILES = 20
@@ -25,6 +27,14 @@ GLOB_CHARS = frozenset("*?[")
 TRAILING = ".,;:!?)]}>。，；：！？）、"
 # "@@" stays a literal "@". A reference is @path, @"path with spaces" or @'path', and an
 # unquoted path may escape a space with a backslash, as terminals do when a file is dropped in.
+# Saves the clipboard image as PNG and prints it as base64, so no binary crosses the pipe.
+WINDOWS_CLIPBOARD = (
+    "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; "
+    "$image = [System.Windows.Forms.Clipboard]::GetImage(); "
+    "if ($image) { $stream = New-Object System.IO.MemoryStream; "
+    "$image.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png); "
+    "[Console]::Out.Write([Convert]::ToBase64String($stream.ToArray())) }"
+)
 REFERENCE = re.compile(r"""(?<![\w@])@(?:(@)|"([^"\n]+)"|'([^'\n]+)'|((?:\\.|[^\s"'\\])+))""")
 IMAGE_TYPES = (
     (b"\x89PNG\r\n\x1a\n", "image/png"),
@@ -117,7 +127,8 @@ def has_glob(value):
 
 
 def label(path, root):
-    return str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
+    """The name shown and sent for a file: relative with forward slashes inside the project."""
+    return path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path)
 
 
 def git_ignored(root, names):
@@ -139,6 +150,8 @@ def git_ignored(root, names):
 
 def clipboard_image():
     """Read a PNG from the desktop clipboard of the machine this client runs on."""
+    if windows():
+        return windows_clipboard_image()
     if sys.platform == "darwin" and shutil.which("osascript"):
         command = ["osascript", "-e", "the clipboard as «class PNGf»"]
     elif os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-paste"):
@@ -164,6 +177,34 @@ def clipboard_image():
     return data
 
 
+def windows_clipboard_image():
+    powershell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
+    if not powershell:
+        raise ValueError("@clipboard needs Windows PowerShell. Save the image and attach it with @path.")
+    try:
+        result = subprocess.run(
+            [powershell, "-NoProfile", "-NonInteractive", "-STA", "-Command", WINDOWS_CLIPBOARD],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=20, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise ValueError("Could not read the clipboard.") from None
+    try:
+        data = base64.b64decode(result.stdout.strip(), validate=True)
+    except ValueError:
+        data = b""
+    if result.returncode or image_type(data) is None:
+        raise ValueError("The clipboard has no image. Copy a screenshot first.")
+    return data
+
+
+def separated(value):
+    """Whether a reference names a path, not a bare word."""
+    if windows():
+        return "/" in value or "\\" in value or bool(os.path.splitdrive(value)[0])
+    return "/" in value
+
+
 class Expander:
     def __init__(self, root, policy, secret=""):
         self.root = root
@@ -182,7 +223,9 @@ class Expander:
                 continue
             pieces.append(match.group(0))
             if bare is not None:
-                bare = re.sub(r"\\(.)", r"\1", bare)
+                # On Windows a backslash separates folders; elsewhere it escapes a space.
+                if not windows():
+                    bare = re.sub(r"\\(.)", r"\1", bare)
                 candidates = list(dict.fromkeys((bare, bare.rstrip(TRAILING))))
             else:
                 candidates = [double or single]
@@ -197,7 +240,11 @@ class Expander:
 
     def reference(self, candidates, expansion):
         candidates = [value for value in candidates if value]
-        for value in candidates:
+        for index, value in enumerate(candidates):
+            # Windows drops a trailing dot, so "@notes.md." at the end of a sentence would
+            # open notes.md under a name the policy refuses; try it without the dot instead.
+            if windows() and index < len(candidates) - 1 and windows_path_problem(value):
+                continue
             if value == CLIPBOARD:
                 data = clipboard_image()
                 if len(data) > MAX_IMAGE:
@@ -215,7 +262,7 @@ class Expander:
         if not candidates:
             return []
         value = candidates[-1]
-        if "/" in value or value.startswith("~"):
+        if separated(value) or value.startswith("~"):
             raise ValueError(f"@{value}: no such file.")
         if "." in value.strip("."):
             expansion.notes.append(f"@{value} matches no file and is sent as text.")
@@ -231,11 +278,13 @@ class Expander:
     def wildcard(self, pattern, expansion):
         decision = self.policy.decide("Glob", {"pattern": pattern})
         if decision.action != "allow":
-            if pattern.startswith(("/", "~")) or ".." in Path(pattern).parts:
+            if (pattern.startswith(("/", "~", "\\")) or ".." in Path(pattern).parts
+                    or (windows() and os.path.splitdrive(pattern)[0])):
                 raise ValueError(f"@{pattern}: wildcards work only inside the project.")
             raise ValueError(f"@{pattern}: {decision.reason}")
         names = []
         for name in glob.iglob(pattern, root_dir=self.root, recursive=True):
+            name = name.replace(os.sep, "/")
             if (self.root / name).is_file():
                 names.append(name)
                 if len(names) > MAX_MATCHES:
@@ -267,7 +316,7 @@ class Expander:
             raise ValueError(f"@{value}: {reason}." if explicit else reason)
 
         if path.is_dir():
-            base = value.rstrip("/")
+            base = value.rstrip("/\\" if windows() else "/")
             refuse(f"is a directory; use @{base}/* or @{base}/**/* to attach the files in it")
         decision = self.policy.decide("Read", {"file_path": str(path)})
         if decision.action == "deny":
