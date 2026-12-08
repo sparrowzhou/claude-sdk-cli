@@ -2,6 +2,8 @@
 
 # claude-sdk-cli
 
+<p><b>English</b> | <a href="README.zh-CN.md">简体中文</a></p>
+
 <p>A lightweight Linux, macOS, and Windows CLI for the Claude Agent SDK with streaming chat, named sessions, tool approvals, and local usage tracking.</p>
 
 <img src="https://img.shields.io/badge/TOML-9C4121.svg?style=default&logo=TOML&logoColor=white" alt="TOML">
@@ -405,6 +407,7 @@ Eligible Claude Max, Ultra, and Team plans include monthly API credits. Anthropi
     │       ├── ci.yml
     │       └── release.yml
     ├── README.md
+    ├── README.zh-CN.md
     ├── install.ps1
     ├── install.sh
     ├── packaging
